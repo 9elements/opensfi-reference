@@ -1,0 +1,97 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "qemu-q35-alt-policy"
+  revision: 2
+  vendor: "OCP"
+  chassis: "1U"
+  description: "QEMU Q35 Dynamic Reconfiguration Policy (Injected via fw_cfg)"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0x0F
+      max_speed_mtps: 5600
+      max_mem_limit_mb: 0
+      ecc_required: true
+      interleave_enabled: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "SLOT_1_CXL_ACCEL"
+            enabled: true
+            bifurcation: "x4"
+            max_link_speed: 3
+            slot_power_limit_watts: 45
+            physical_slot_number: 11
+            hotplug: "managed"
+            cxl_supported: true
+            clocking:
+              domain: "sris"
+              refclk_source_id: 0
+            slot_metadata:
+              designation: "CXL Accelerator Slot 11"
+              form_factor: "cem_x16"
+              physical_location: "rear"
+          - port_index: 1
+            name: "SLOT_2_DISABLED"
+            enabled: false
+            bifurcation: "x4"
+            max_link_speed: 3
+            slot_power_limit_watts: 15
+            physical_slot_number: 12
+            hotplug: "disabled"
+            cxl_supported: false
+            slot_metadata:
+              designation: "Disabled Storage Bay"
+              form_factor: "m_2"
+              physical_location: "internal"
+    gpios:
+      - group_name: "BOARD_CTRL"
+        pins:
+          - pin_number: 12
+            name: "RISER0_PRSNT_N"
+            direction: "in"
+            active_level: 0
+            interrupt: "edge_falling"
+          - pin_number: 18
+            name: "BMC_ALERT_N"
+            direction: "out"
+            active_level: 0
+            interrupt: "level_low"
+    board_peripherals:
+      - type: "i2c_device"
+        label: "INLET_TEMP_0"
+        instance_uid: 0
+        bus_index: 0
+        bus_address: 0x48
+        clock_freq_hz: 400000
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-tmp75"
+      - type: "i2c_device"
+        label: "MB_FRU_EEPROM"
+        instance_uid: 1
+        bus_index: 1
+        bus_address: 0x50
+        clock_freq_hz: 100000
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-fru-eeprom"
+      - type: "uart"
+        label: "BMC_SOL_UART"
+        instance_uid: 0
+        bus_index: 0
+        clock_freq_hz: 115200
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-board-uart"
+
+vendor_extensions:
+  qemu_q35:
+    policy_profile: "cxl_reconfig_demo"
+    slot_power_override: true
+    serdes_tx_eq_preset: 7

@@ -1,0 +1,448 @@
+diff --git a/Platform/ARM/SgiPkg/Library/PlatformLib/PlatformLibMem.c b/Platform/ARM/SgiPkg/Library/PlatformLib/PlatformLibMem.c
+index 3521028..9287beb 100644
+--- a/Platform/ARM/SgiPkg/Library/PlatformLib/PlatformLibMem.c
++++ b/Platform/ARM/SgiPkg/Library/PlatformLib/PlatformLibMem.c
+@@ -18,7 +18,7 @@
+ 
+ // Total number of descriptors, including the final "end-of-table" descriptor.
+ #define MAX_VIRTUAL_MEMORY_MAP_DESCRIPTORS                                                  \
+-          ((14 + (FixedPcdGet32 (PcdChipCount) * 2)) +                                      \
++          ((15 + (FixedPcdGet32 (PcdChipCount) * 2)) +                                      \
+           (FeaturePcdGet (PcdEinjSupported)) +                                              \
+            ((FeaturePcdGet (PcdPcieEnable) == TRUE) ? (FixedPcdGet32 (PcdChipCount)) : 0) +  \
+            (FixedPcdGet32 (PcdIoVirtSocExpBlkUartEnable) *                                  \
+@@ -250,6 +250,12 @@ ArmPlatformGetVirtualMemoryMap (
+   VirtualMemoryTable[Index].Length          = PcdGet64 (PcdSystemMemorySize);
+   VirtualMemoryTable[Index].Attributes      = ARM_MEMORY_REGION_ATTRIBUTE_WRITE_BACK;
+ 
++  // openSFI SCP->BL2->AP Transfer List v2 Handoff Region (NT_FW_CONFIG DRAM @ 0xF3000000, 1MB)
++  VirtualMemoryTable[++Index].PhysicalBase  = 0xF3000000ULL;
++  VirtualMemoryTable[Index].VirtualBase     = 0xF3000000ULL;
++  VirtualMemoryTable[Index].Length          = SIZE_1MB;
++  VirtualMemoryTable[Index].Attributes      = ARM_MEMORY_REGION_ATTRIBUTE_WRITE_BACK;
++
+   // DDR - Second Block
+   VirtualMemoryTable[++Index].PhysicalBase  = PcdGet64 (PcdDramBlock2Base);
+   VirtualMemoryTable[Index].VirtualBase     = PcdGet64 (PcdDramBlock2Base);
+diff --git a/Platform/ARM/SgiPkg/RdV3/RdV3.dsc b/Platform/ARM/SgiPkg/RdV3/RdV3.dsc
+index 4b6a3e5..ea1bf67 100644
+--- a/Platform/ARM/SgiPkg/RdV3/RdV3.dsc
++++ b/Platform/ARM/SgiPkg/RdV3/RdV3.dsc
+@@ -39,7 +39,17 @@ DEFINE PCIE_ENABLE             = TRUE
+ #
+ ################################################################################
+ 
++[LibraryClasses.common.DXE_DRIVER]
++  OpenSfiCoreLib|OpenSfiPkg/Library/BaseOpenSfiCoreLib/BaseOpenSfiCoreLib.inf
++  OpenSfiValLib|Platform/ARM/SgiPkg/Library/OpenSfiRdV3ValDxeLib/OpenSfiRdV3ValDxeLib.inf
++
+ [PcdsFixedAtBuild.common]
++  # Fast non-interactive boot for automated FVP validation
++  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|0
++  gEfiShellPkgTokenSpaceGuid.PcdShellDefaultDelay|0
++  gOpenSfiPkgTokenSpaceGuid.PcdOpenSfiAcpiScopeStyle|4
++  gOpenSfiPkgTokenSpaceGuid.PcdOpenSfiPciEnumValTplNotify|FALSE
++
+   # GIC Base Addresses
+   gArmTokenSpaceGuid.PcdGicDistributorBase|0x30000000
+   gArmTokenSpaceGuid.PcdGicRedistributorsBase|0x301C0000
+@@ -62,3 +72,4 @@ DEFINE PCIE_ENABLE             = TRUE
+ 
+ [Components.common]
+   Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTables.inf
++  OpenSfiPkg/OpenSfiValDxe/OpenSfiValDxe.inf
+diff --git a/Platform/ARM/SgiPkg/RdV3/RdV3.fdf.inc b/Platform/ARM/SgiPkg/RdV3/RdV3.fdf.inc
+index 8914042..806c3c7 100644
+--- a/Platform/ARM/SgiPkg/RdV3/RdV3.fdf.inc
++++ b/Platform/ARM/SgiPkg/RdV3/RdV3.fdf.inc
+@@ -8,3 +8,6 @@
+ 
+   # ACPI support
+   INF RuleOverride=ACPITABLE Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTables.inf
++
++  # openSFI Host Firmware Orchestrator
++  INF OpenSfiPkg/OpenSfiValDxe/OpenSfiValDxe.inf
+diff --git a/Platform/ARM/SgiPkg/Library/OpenSfiRdV3ValDxeLib/OpenSfiRdV3ValDxe.c b/Platform/ARM/SgiPkg/Library/OpenSfiRdV3ValDxeLib/OpenSfiRdV3ValDxe.c
+new file mode 100644
+index 0000000..93b1966
+--- /dev/null
++++ b/Platform/ARM/SgiPkg/Library/OpenSfiRdV3ValDxeLib/OpenSfiRdV3ValDxe.c
+@@ -0,0 +1,337 @@
++/** @file
++ *  Arm Neoverse-V3 Reference Design (RD-V3) Southbound VAL DXE Library.
++ *
++ *  Execution Profile: SFI_EXEC_PROFILE_COPROCESSOR_PRE_AP
++ *    - Cortex-M7 SCP-firmware executes OSIP.MIP + OSIP.ARP pre-AP using
++ *      freestanding libopensfi (Ed25519 + UPCI v0.2 -> mod_pcie_setup /
++ *      CMN-Cyprus / IO Block NCI / SDS_PCIE_MMAP) and publishes a canonical
++ *      Firmware Handoff v2 Transfer List (0x4A0FB10B) at AP phys 0xF2F04000.
++ *    - This AP DXE VAL validates that Transfer List and surfaces it to
++ *      OpenSfiValDxe for OSIP.PPI / OSIP.OSL / OSIP.EXIT + dynamic ACPI/SMBIOS.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#include <PiDxe.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/PrintLib.h>
++#include <Library/TimerLib.h>
++
++#include <opensfi/OpenSfi.h>
++
++#define OPENSFI_RDV3_SCP_TL_PHYS_ADDR  0xF3008000ULL
++#define OPENSFI_RDV3_SCP_TL_CAPACITY   0xC000U
++
++STATIC CONST SFI_STAGE_ENTRY  mRdV3Stages[] = {
++  { SFI_INIT_STAGE_LIB_INIT,          0U,                           "OSIP.LIB_INIT" },
++  { SFI_STAGE_MEM_INIT,               SFI_STAGE_FLAG_PRE_COMPLETED, "OSIP.MIP(SCP)" },
++  { SFI_STAGE_SI_RECONFIG,            SFI_STAGE_FLAG_PRE_COMPLETED, "OSIP.ARP(SCP_PCIE)" },
++  { SFI_STAGE_POST_PCI_INIT,          0U,                           "OSIP.PPI" },
++  { SFI_STAGE_PREPARE_FOR_OS_HANDOFF, 0U,                           "OSIP.OSL" },
++  { SFI_STAGE_EXIT_HOST_FW,           0U,                           "OSIP.EXIT" }
++};
++
++STATIC CONST SFI_STAGE_MANIFEST  mRdV3Manifest = {
++  SFI_MANIFEST_VERSION_1,
++  SFI_EXEC_PROFILE_COPROCESSOR_PRE_AP,
++  "Arm-Neoverse-V3-RDV3-SCP-VAL",
++  (uint32_t)(sizeof (mRdV3Stages) / sizeof (mRdV3Stages[0])),
++  mRdV3Stages
++};
++
++STATIC BOOLEAN  mValInitialized = FALSE;
++STATIC BOOLEAN  mScpTlImported  = FALSE;
++STATIC BOOLEAN  mHardwareLocked = FALSE;
++
++STATIC
++UINT64
++ReadArmMidrEl1 (
++  VOID
++  )
++{
++  UINT64  Midr;
++
++  Midr = 0ULL;
++  __asm__ volatile ("mrs %0, midr_el1" : "=r" (Midr));
++  return Midr;
++}
++
++STATIC
++UINT64
++ElapsedUs (
++  IN UINT64  StartTicks
++  )
++{
++  UINT64  EndTicks;
++  UINT64  Delta;
++
++  EndTicks = GetPerformanceCounter ();
++  Delta    = (EndTicks >= StartTicks) ? (EndTicks - StartTicks) : (StartTicks - EndTicks);
++  return GetTimeInNanoSecond (Delta) / 1000ULL;
++}
++
++STATIC
++VOID
++AppendStageTelemetry (
++  IN OUT XFERLIST_HEADER  *Tl,
++  IN     UINT32           StageId,
++  IN     SFIStatus        Status,
++  IN     UINT64           DurationUs,
++  IN     UINT32           OutFlags
++  )
++{
++  XFERLIST_STAGE_TELEMETRY_DESC  Desc;
++
++  if (Tl == NULL || Tl->Signature != XFERLIST_SIGNATURE) {
++    return;
++  }
++  ZeroMem (&Desc, sizeof (Desc));
++  Desc.StageID               = StageId;
++  Desc.Iteration             = 1U;
++  Desc.Status                = Status;
++  Desc.DurationUs            = DurationUs;
++  Desc.OutputFlags           = OutFlags;
++  Desc.TransferListUsedBytes = Tl->UsedSize;
++  XferListAppend (Tl, XFERLIST_TAG_STAGE_TELEMETRY, &Desc, (UINT32)sizeof (Desc));
++}
++
++STATIC
++SFIStatus
++ImportScpTransferList (
++  IN OUT SFI_OUTPUT_ENVELOPE  *OutEnv,
++  IN     UINT32               StageId
++  )
++{
++  UINT64                   StartTicks;
++  CONST XFERLIST_HEADER    *ScpTl;
++  XFERLIST_HEADER          *DstTl;
++  SFIStatus                St;
++  XFERLIST_ITERATOR        Iter;
++  uint32_t                 TagId;
++  CONST void               *Payload;
++  uint32_t                 PayloadSize;
++  UINT32                   Imported;
++  UINT32                   PolicySource;
++  UINT32                   PortCount;
++  UINT32                   PeriphCount;
++  UINT32                   GpioCount;
++  UINT32                   VextBytes;
++
++  StartTicks = GetPerformanceCounter ();
++  DstTl      = (XFERLIST_HEADER *)(UINTN)OutEnv->TransferListAddr;
++  if (DstTl == NULL || DstTl->Signature != XFERLIST_SIGNATURE) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  ScpTl = (CONST XFERLIST_HEADER *)(UINTN)OPENSFI_RDV3_SCP_TL_PHYS_ADDR;
++  St    = XferListValidate (ScpTl, OPENSFI_RDV3_SCP_TL_CAPACITY);
++  if (SFI_IS_ERROR (St)) {
++    DEBUG ((
++      DEBUG_ERROR,
++      "[openSFI-RDV3-VAL] SCP Transfer List at 0x%lx invalid (sig=0x%08x st=0x%lx)\n",
++      (UINT64)OPENSFI_RDV3_SCP_TL_PHYS_ADDR,
++      (UINT32)ScpTl->Signature,
++      (UINT64)St
++      ));
++    return St;
++  }
++
++  Imported     = 0U;
++  PolicySource = XFERLIST_UPCI_SOURCE_STATIC_FALLBACK;
++  PortCount    = 0U;
++  PeriphCount  = 0U;
++  GpioCount    = 0U;
++  VextBytes    = 0U;
++  TagId        = 0U;
++  Payload      = NULL;
++  PayloadSize  = 0U;
++
++  XferListIterInit (ScpTl, &Iter);
++  while (XferListIterNext (&Iter, &TagId, &Payload, &PayloadSize)) {
++    if (TagId == XFERLIST_TAG_EMPTY || TagId == XFERLIST_TAG_BOOT_MODE) {
++      continue;
++    }
++
++    if (TagId == XFERLIST_TAG_UPCI_PROVENANCE &&
++        PayloadSize >= sizeof (XFERLIST_UPCI_PROVENANCE_DESC)) {
++      CONST XFERLIST_UPCI_PROVENANCE_DESC  *Prov;
++
++      Prov         = (CONST XFERLIST_UPCI_PROVENANCE_DESC *)Payload;
++      PolicySource = Prov->PolicySource;
++      DEBUG ((
++        DEBUG_ERROR,
++        "[openSFI-RDV3-VAL] SCP Handoff Provenance: source=%u board=%a crc32=0x%08x flags=0x%08x\n",
++        (UINT32)Prov->PolicySource,
++        Prov->BoardName,
++        (UINT32)Prov->WireCrc32,
++        (UINT32)Prov->Flags
++        ));
++    } else if (TagId == XFERLIST_TAG_PCIE_TOPOLOGY &&
++               PayloadSize >= sizeof (XFERLIST_PCIE_TOPOLOGY_HEADER)) {
++      CONST XFERLIST_PCIE_TOPOLOGY_HEADER  *Hdr;
++
++      Hdr       = (CONST XFERLIST_PCIE_TOPOLOGY_HEADER *)Payload;
++      PortCount = Hdr->PortCount;
++    } else if (TagId == XFERLIST_TAG_BOARD_PERIPHERAL) {
++      PeriphCount++;
++    } else if (TagId == XFERLIST_TAG_GPIO_MAP) {
++      GpioCount++;
++    } else if (TagId >= XFERLIST_TAG_VENDOR_MIN && TagId <= XFERLIST_TAG_VENDOR_MAX) {
++      VextBytes += PayloadSize;
++    }
++
++    if (XferListAppend (DstTl, TagId, Payload, PayloadSize) == SFI_SUCCESS) {
++      Imported++;
++    }
++  }
++
++  if (PolicySource == XFERLIST_UPCI_SOURCE_DYNAMIC_WIRE) {
++    OutEnv->Flags |= SFI_OUTPUT_FLAG_DYNAMIC_POLICY;
++  } else if (PolicySource == XFERLIST_UPCI_SOURCE_DEGRADED_FALLBACK) {
++    OutEnv->Flags |= SFI_OUTPUT_FLAG_DEGRADED_FALLBACK;
++  } else {
++    OutEnv->Flags |= SFI_OUTPUT_FLAG_STATIC_FALLBACK;
++  }
++
++  DEBUG ((
++    DEBUG_ERROR,
++    "[openSFI-RDV3-VAL] SCP->AP Transfer List v2 VALIDATED (addr=0x%lx used=%u B entries=%u ports=%u periphs=%u gpios=%u vext=%u B)\n",
++    (UINT64)OPENSFI_RDV3_SCP_TL_PHYS_ADDR,
++    (UINT32)ScpTl->UsedSize,
++    Imported,
++    PortCount,
++    PeriphCount,
++    GpioCount,
++    VextBytes
++    ));
++
++  AppendStageTelemetry (DstTl, StageId, SFI_SUCCESS, ElapsedUs (StartTicks), OutEnv->Flags);
++  mScpTlImported = TRUE;
++  return SFI_SUCCESS;
++}
++
++const SFI_STAGE_MANIFEST *
++GetSiliconStageManifest (
++  void
++  )
++{
++  return &mRdV3Manifest;
++}
++
++SFIStatus
++InitializeSilicon (
++  void      *SFIInput,
++  void      *SFIOutput,
++  uint32_t  InitStageID
++  )
++{
++  CONST SFI_INPUT_ENVELOPE  *InEnv;
++  SFI_OUTPUT_ENVELOPE       *OutEnv;
++  XFERLIST_HEADER           *Tl;
++  UINT64                    StartTicks;
++  UINT64                    Midr;
++
++  if (SFIInput == NULL || SFIOutput == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  InEnv  = (CONST SFI_INPUT_ENVELOPE *)SFIInput;
++  OutEnv = (SFI_OUTPUT_ENVELOPE *)SFIOutput;
++  if (InEnv->StructVersion != SFI_ENVELOPE_VERSION_1 ||
++      InEnv->TotalSize < sizeof (SFI_INPUT_ENVELOPE)) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++  if (InEnv->OutputCapacity < sizeof (SFI_OUTPUT_ENVELOPE)) {
++    return SFI_STATUS_BUFFER_TOO_SMALL;
++  }
++
++  StartTicks = GetPerformanceCounter ();
++  Tl         = (XFERLIST_HEADER *)(UINTN)OutEnv->TransferListAddr;
++
++  switch (InitStageID) {
++    case SFI_INIT_STAGE_LIB_INIT:
++      Midr = ReadArmMidrEl1 ();
++      if (((Midr >> 24) & 0xFFULL) != 0x41ULL) {
++        return SFI_STATUS_UNSUPPORTED_SOC;
++      }
++      mValInitialized             = TRUE;
++      OutEnv->ExecutionProfile    = SFI_EXEC_PROFILE_COPROCESSOR_PRE_AP;
++      OutEnv->RequiredWorkingMem  = 0ULL;
++      OutEnv->RecommendedTlSize   = 0x10000U;
++      DEBUG ((
++        DEBUG_ERROR,
++        "[openSFI-RDV3-VAL] LIB_INIT PASS: MIDR_EL1=0x%08lx (Arm Neoverse-V3 RD-V3)\n",
++        Midr
++        ));
++      AppendStageTelemetry (Tl, InitStageID, SFI_SUCCESS, ElapsedUs (StartTicks), 0U);
++      return SFI_SUCCESS;
++
++    case SFI_STAGE_MEM_INIT:
++    case SFI_STAGE_SI_RECONFIG:
++      /* Executed pre-AP on Cortex-M7 SCP */
++      return SFI_STATUS_UNSUPPORTED_STAGE;
++
++    case SFI_STAGE_POST_PCI_INIT:
++      if (!mValInitialized) {
++        return SFI_STATUS_INVALID_PARAMETER;
++      }
++      if (!mScpTlImported) {
++        return ImportScpTransferList (OutEnv, InitStageID);
++      }
++      AppendStageTelemetry (Tl, InitStageID, SFI_SUCCESS, ElapsedUs (StartTicks), OutEnv->Flags);
++      return SFI_SUCCESS;
++
++    case SFI_STAGE_PREPARE_FOR_OS_HANDOFF:
++      if (!mValInitialized) {
++        return SFI_STATUS_INVALID_PARAMETER;
++      }
++      AppendStageTelemetry (Tl, InitStageID, SFI_SUCCESS, ElapsedUs (StartTicks), OutEnv->Flags);
++      return SFI_SUCCESS;
++
++    case SFI_STAGE_EXIT_HOST_FW:
++      if (!mValInitialized) {
++        return SFI_STATUS_INVALID_PARAMETER;
++      }
++      mHardwareLocked  = TRUE;
++      OutEnv->Flags   |= SFI_OUTPUT_FLAG_HARDWARE_LOCKED;
++      AppendStageTelemetry (Tl, InitStageID, SFI_SUCCESS, ElapsedUs (StartTicks), OutEnv->Flags);
++      return SFI_SUCCESS;
++
++    default:
++      return SFI_STATUS_UNSUPPORTED_STAGE;
++  }
++}
++
++SFIStatus
++ExecutePostSiliconInitOp (
++  void      *SFIInput,
++  void      *SFIOutput,
++  uint32_t  PostInitOpID
++  )
++{
++  CONST SFI_INPUT_ENVELOPE  *InEnv;
++  SFI_OUTPUT_ENVELOPE       *OutEnv;
++
++  if (SFIInput == NULL || SFIOutput == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  InEnv  = (CONST SFI_INPUT_ENVELOPE *)SFIInput;
++  OutEnv = (SFI_OUTPUT_ENVELOPE *)SFIOutput;
++  if (InEnv->OutputCapacity < sizeof (SFI_OUTPUT_ENVELOPE)) {
++    return SFI_STATUS_BUFFER_TOO_SMALL;
++  }
++  if (!mValInitialized) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  if (PostInitOpID == SFI_POST_INIT_OP_END_OF_POST) {
++    OutEnv->Flags |= SFI_OUTPUT_FLAG_HARDWARE_LOCKED;
++    return SFI_SUCCESS;
++  }
++
++  return SFI_STATUS_UNSUPPORTED_OP;
++}
+diff --git a/Platform/ARM/SgiPkg/Library/OpenSfiRdV3ValDxeLib/OpenSfiRdV3ValDxeLib.inf b/Platform/ARM/SgiPkg/Library/OpenSfiRdV3ValDxeLib/OpenSfiRdV3ValDxeLib.inf
+new file mode 100644
+index 0000000..274f3a6
+--- /dev/null
++++ b/Platform/ARM/SgiPkg/Library/OpenSfiRdV3ValDxeLib/OpenSfiRdV3ValDxeLib.inf
+@@ -0,0 +1,35 @@
++## @file
++#  Arm Neoverse-V3 Reference Design (RD-V3) Southbound VAL DXE Library.
++#
++#  Consumes canonical Firmware Handoff v2 Transfer List (0x4A0FB10B) emitted
++#  pre-AP by Cortex-M7 SCP-firmware (freestanding libopensfi) at AP physical
++#  address 0xF2F04000.
++#
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  INF_VERSION                    = 0x0001001B
++  BASE_NAME                      = OpenSfiRdV3ValDxeLib
++  FILE_GUID                      = 8B54C1A2-7D3F-4E91-9A24-6E8B3D0F1C42
++  MODULE_TYPE                    = DXE_DRIVER
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = OpenSfiValLib|DXE_DRIVER
++
++[Sources]
++  OpenSfiRdV3ValDxe.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  ArmPkg/ArmPkg.dec
++  OpenSfiPkg/OpenSfiPkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  DebugLib
++  MemoryAllocationLib
++  OpenSfiCoreLib
++  PrintLib
++  TimerLib

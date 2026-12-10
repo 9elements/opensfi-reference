@@ -1,0 +1,41 @@
+## @file
+#  DXE Zero-SMC SbsaQemu HardwareInfoLib backed by openSFI Transfer List.
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = DxeSbsaQemuHardwareInfoLib
+  FILE_GUID                      = 6454006f-6502-46e2-9be4-4bba8d4b29f2
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 2.0
+  LIBRARY_CLASS                  = HardwareInfoLib|DXE_DRIVER DXE_RUNTIME_DRIVER UEFI_DRIVER UEFI_APPLICATION
+
+[Sources]
+  SbsaQemuHardwareInfoLib.c
+  SbsaQemuHardwareInfoDxe.c
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  Silicon/Qemu/SbsaQemu/SbsaQemu.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib
+  DebugLib
+  HobLib
+  PcdLib
+  OpenSfiCoreLib
+
+[Guids]
+  gOpenSfiTransferListHobGuid
+  gOpenSfiArmTransferListHobGuid
+
+[Pcd]
+  gArmTokenSpaceGuid.PcdGicDistributorBase
+  gArmTokenSpaceGuid.PcdGicRedistributorsBase
+  gArmVirtSbsaQemuPlatformTokenSpaceGuid.PcdGicItsBase

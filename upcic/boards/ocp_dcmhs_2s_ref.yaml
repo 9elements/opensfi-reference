@@ -1,0 +1,99 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "ocp-dcmhs-2s-ref"
+  revision: 1
+  vendor: "OCP"
+  chassis: "2U"
+  description: "Vendor-Neutral OCP DC-MHS Dual-Socket Server Reference Policy"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0xFF
+      max_speed_mtps: 5600
+      ecc_required: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "OCP_NIC_3_0_A"
+            enabled: true
+            bifurcation: "x8x8"
+            max_link_speed: 5
+            slot_power_limit_watts: 75
+            physical_slot_number: 1
+            hotplug: "managed"
+            cxl_supported: true
+            retimer:
+              present: true
+              type: "ast1060"
+              i2c_bus: 2
+              i2c_address: 0x20
+              i2c_route:
+                host_bus: 2
+                hops:
+                  - mux_address: 0x70
+                    channel: 0
+                target_address: 0x20
+            clocking:
+              domain: "sris"
+              refclk_source_id: 0
+            power_sequence:
+              power_on_to_perst_delay_ms: 100
+              perst_deassert_settle_delay_ms: 500
+            phy_tuning:
+              loss_profile: "long"
+              tx_preset_root_port: 7
+              tx_preset_endpoint: 4
+            slot_metadata:
+              designation: "OCP NIC 3.0 Bay A"
+              form_factor: "ocp_nic_3_0"
+              physical_location: "rear"
+    gpios:
+      - group_name: "PCIE_SIDEBAND"
+        pins:
+          - pin_number: 14
+            name: "SLOT1_PRSNT_N"
+            direction: "in"
+            active_level: 0
+            interrupt: "edge_falling"
+          - pin_number: 32
+            name: "SLOT1_PWR_EN"
+            direction: "out"
+            active_level: 1
+            interrupt: "none"
+
+  - socket_id: 1
+    memory_policy:
+      channel_mask: 0xFF
+      max_speed_mtps: 5600
+      ecc_required: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "FRONT_NVME_ARRAY"
+            enabled: true
+            bifurcation: "x4x4x4x4"
+            max_link_speed: 5
+            slot_power_limit_watts: 25
+            physical_slot_number: 10
+            hotplug: "managed"
+            slot_metadata:
+              designation: "Front E1.S Bay Group B"
+              form_factor: "e1_s"
+              physical_location: "front"
+
+vendor_extensions:
+  amd:
+    rx_dfe_tap1_override: 3
+  intel:
+    gen5_eq_preset_override: 7

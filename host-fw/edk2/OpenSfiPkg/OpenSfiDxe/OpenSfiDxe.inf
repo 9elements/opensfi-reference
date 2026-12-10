@@ -1,0 +1,49 @@
+## @file
+#  openSFI FAS v0.5 Unified DXE Consumer, Auditor, SMBIOS/ACPI Publisher, and
+#  Hardware Cross-Check Driver (ARM64 + x86_64).
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = OpenSfiDxe
+  FILE_GUID                      = 4F50454E-5346-4944-5845-000000000002
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 0.5
+  ENTRY_POINT                    = OpenSfiDxeEntryPoint
+
+[Sources]
+  OpenSfiDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  HobLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  DebugLib
+  TimerLib
+  OpenSfiCoreLib
+  OpenSfiValLib
+
+[Guids]
+  gOpenSfiTransferListHobGuid
+  gOpenSfiArmTransferListHobGuid
+  gEfiEndOfDxeEventGroupGuid
+
+[Protocols]
+  gOpenSfiProtocolGuid
+  gEfiSmbiosProtocolGuid
+  gEfiAcpiTableProtocolGuid
+  gEfiPciRootBridgeIoProtocolGuid
+
+[Depex]
+  TRUE

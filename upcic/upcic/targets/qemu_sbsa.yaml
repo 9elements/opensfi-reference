@@ -1,0 +1,8 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+target_name: "qemu-sbsa-arm64"
+target_soc_id: 0x41005342
+complex_mapping:
+  "0": "SBSA_RC0_STORAGE"
+  "1": "SBSA_RC1_ACCEL"

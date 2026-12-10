@@ -1,0 +1,90 @@
+diff --git a/plat/qemu/common/qemu_bl2_setup.c b/plat/qemu/common/qemu_bl2_setup.c
+index 36c6158..ba154f0 100644
+--- a/plat/qemu/common/qemu_bl2_setup.c
++++ b/plat/qemu/common/qemu_bl2_setup.c
+@@ -22,6 +22,9 @@
+ #if TRANSFER_LIST
+ #include <transfer_list.h>
+ #endif
++#if TRANSFER_LIST && defined(PLAT_qemu_sbsa)
++extern void sbsa_opensfi_bl2_init(struct transfer_list_header *bl2_tl, void *dtb);
++#endif
+ #include <lib/utils.h>
+ #include <plat/common/platform.h>
+ 
+@@ -167,6 +170,11 @@ void bl2_platform_setup(void)
+ #endif
+ 	security_setup();
+ 	update_dt();
++#if TRANSFER_LIST && defined(PLAT_qemu_sbsa)
++	if (bl2_tl != NULL) {
++		sbsa_opensfi_bl2_init(bl2_tl, plat_qemu_dt_runtime_address());
++	}
++#endif
+ 
+ 	/* TODO Initialize timer */
+ }
+diff --git a/plat/qemu/qemu_sbsa/include/platform_def.h b/plat/qemu/qemu_sbsa/include/platform_def.h
+index 59807fa..88b78f7 100644
+--- a/plat/qemu/qemu_sbsa/include/platform_def.h
++++ b/plat/qemu/qemu_sbsa/include/platform_def.h
+@@ -14,7 +14,11 @@
+ /* Special value used to verify platform parameters from BL2 to BL3-1 */
+ #define QEMU_BL31_PLAT_PARAM_VAL	0x0f1e2d3c4b5a6978ULL
+ 
++#if defined(IMAGE_BL2)
++#define PLATFORM_STACK_SIZE		0x2000
++#else
+ #define PLATFORM_STACK_SIZE		0x1000
++#endif
+ 
+ #define PLATFORM_MAX_CPUS_PER_CLUSTER	U(8)
+ /*
+@@ -131,7 +135,7 @@
+  * Put BL2 just below BL3-1. BL2_BASE is calculated using the current BL2 debug
+  * size plus a little space for growth.
+  */
+-#define BL2_SIZE			0x1D000
++#define BL2_SIZE			0x28000
+ #define BL2_BASE			(BL31_BASE - BL2_SIZE)
+ #define BL2_LIMIT			BL31_BASE
+ 
+diff --git a/plat/qemu/qemu_sbsa/platform.mk b/plat/qemu/qemu_sbsa/platform.mk
+index b0bbbc9..894019e 100644
+--- a/plat/qemu/qemu_sbsa/platform.mk
++++ b/plat/qemu/qemu_sbsa/platform.mk
+@@ -49,6 +49,21 @@ include drivers/arm/gic/v3/gicv3.mk
+ 
+ BL2_SOURCES		+=	common/uuid.c
+ 
++ifeq (${TRANSFER_LIST},1)
++OPENSFI_ROOT		?=	${PLAT_QEMU_PATH}/opensfi
++OPENSFI_POLICIES_DIR	?=	${PLAT_QEMU_PATH}/opensfi_policies
++INCLUDES		+=	-I${OPENSFI_ROOT}/include			\
++				-I${OPENSFI_ROOT}/vals/qemu_sbsa		\
++				-I${OPENSFI_POLICIES_DIR}
++BL2_SOURCES		+=	${PLAT_QEMU_PATH}/sbsa_opensfi.c		\
++				${OPENSFI_ROOT}/src/common/TransferList.c	\
++				${OPENSFI_ROOT}/src/common/UpciWire.c		\
++				${OPENSFI_ROOT}/src/common/SfiCrypto.c		\
++				${OPENSFI_ROOT}/src/common/OpenSfiFdtAdapter.c	\
++				${OPENSFI_ROOT}/src/common/OpenSfiSmbiosAcpi.c	\
++				${OPENSFI_ROOT}/vals/qemu_sbsa/QemuSbsaVal.c
++endif
++
+ QEMU_GIC_SOURCES	:=	${GICV3_SOURCES}				\
+ 				plat/common/plat_gicv3.c
+ 
+diff --git a/plat/qemu/qemu_sbsa/sbsa_sip_svc.c b/plat/qemu/qemu_sbsa/sbsa_sip_svc.c
+index cccd092..ef3a787 100644
+--- a/plat/qemu/qemu_sbsa/sbsa_sip_svc.c
++++ b/plat/qemu/qemu_sbsa/sbsa_sip_svc.c
+@@ -55,6 +55,8 @@ uintptr_t sbsa_sip_smc_handler(uint32_t smc_fid,
+ 		SMC_RET1(handle, SMC_UNK);
+ 	}
+ 
++	WARN("[openSFI-AUDIT] Legacy SiP SMC invoked: fid=0x%x\n", smc_fid);
++
+ 	switch (smc_fid) {
+ 	case SIP_SVC_VERSION:
+ 		INFO("Platform version requested\n");

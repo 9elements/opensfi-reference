@@ -1,0 +1,28 @@
+## @file
+#  Freestanding libopensfi common library (single source via Core symlink).
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = BaseOpenSfiCoreLib
+  FILE_GUID                      = 9D2E5E24-8F2E-4D17-A2A4-5F3B7C0C1001
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 0.5
+  LIBRARY_CLASS                  = OpenSfiCoreLib
+
+[Sources]
+  ../../Core/src/common/TransferList.c
+  ../../Core/src/common/UpciWire.c
+  ../../Core/src/common/SfiCrypto.c
+  ../../Core/src/common/OpenSfiFdtAdapter.c
+  ../../Core/src/common/OpenSfiSmbiosAcpi.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[BuildOptions]
+  GCC:*_*_*_CC_FLAGS = -Wno-missing-braces -Wno-unused-function

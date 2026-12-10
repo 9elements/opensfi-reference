@@ -1,0 +1,52 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+# Pinned upstream repositories and openSFI integration patches for clean-room bootstrap.
+repos:
+  - name: edk2
+    path: third_party/edk2
+    url: https://github.com/tianocore/edk2.git
+    commit: 33ce6ba36d40f6a89cf8a0dc55ff358b938bda6d
+    submodules: true
+    patches:
+      - host-fw/edk2/patches/ovmf_q35_opensfi.patch
+  - name: edk2-platforms
+    path: third_party/edk2-platforms
+    url: https://github.com/tianocore/edk2-platforms.git
+    commit: 061beb4c4bd259c073743f5ac01b5a1da4ce2010
+    submodules: false
+    patches:
+      - host-fw/edk2/patches/sbsa_qemu_opensfi.patch
+  - name: edk2-non-osi
+    path: third_party/edk2-non-osi
+    url: https://github.com/tianocore/edk2-non-osi.git
+    commit: 7ac12d81e02b323bffdf1ef3c188ea33c2185c91
+    submodules: false
+    patches: []
+  - name: tf-a
+    path: third_party/tf-a
+    url: https://git.trustedfirmware.org/TF-A/trusted-firmware-a.git
+    commit: 0093e24ec6083ab51556967442a88df97c372583
+    submodules: true
+    patches:
+      - host-fw/tfa/patches/qemu_sbsa_opensfi_bl2.patch
+  - name: coreboot
+    path: third_party/coreboot
+    url: https://review.coreboot.org/coreboot.git
+    commit: 6b8c4a6c0452a53a4dac2f541b44ea30e327e0ef
+    submodules: true
+    patches:
+      - host-fw/coreboot/patches/qemu_q35_opensfi.patch
+  - name: u-boot
+    path: third_party/u-boot
+    url: https://source.denx.de/u-boot/u-boot.git
+    commit: 5508406582f6f7120dce0c4b3059819a41788db2
+    submodules: false
+    patches:
+      - host-fw/u-boot/patches/qemu_sbsa_opensfi.patch
+  - name: buildroot
+    path: third_party/buildroot
+    url: https://github.com/buildroot/buildroot.git
+    commit: cd8011d7c9965e1bcfc9c18d4272943f9c333b68
+    submodules: false
+    patches: []

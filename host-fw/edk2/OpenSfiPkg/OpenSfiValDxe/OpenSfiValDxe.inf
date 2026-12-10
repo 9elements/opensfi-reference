@@ -1,0 +1,67 @@
+## @file
+#  openSFI Silicon-Agnostic Host Firmware DXE Orchestrator.
+#
+#  Zero silicon vendor headers or board-specific dependencies. Drives
+#  GetSiliconStageManifest(), InitializeSilicon(), and ExecutePostSiliconInitOp()
+#  through OpenSfiValLib, merges Transfer List v2 (0x4A0FB10B) topology,
+#  publishes SMBIOS Type 9 and Dynamic ACPI (SFIPCIE + SFIPERIP SSDTs), and
+#  installs the UEFI Transfer List Configuration Table.
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = OpenSfiValDxe
+  FILE_GUID                      = 7B42A11C-4C31-4E5A-9D82-1A6E5C0F2100
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 0.6
+  ENTRY_POINT                    = OpenSfiDxeEntryPoint
+
+[Sources]
+  OpenSfiValDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  UefiLib
+  HobLib
+  PcdLib
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  DebugLib
+  PrintLib
+  TimerLib
+  OpenSfiCoreLib
+  OpenSfiValLib
+
+[Guids]
+  gOpenSfiTransferListConfigTableGuid
+  gOpenSfiTransferListHobGuid
+  gEfiEventReadyToBootGuid
+
+[Protocols]
+  gEfiAcpiSdtProtocolGuid
+  gEfiAcpiTableProtocolGuid
+  gEfiPciEnumerationCompleteProtocolGuid
+  gEfiPciRootBridgeIoProtocolGuid
+  gEfiMpServiceProtocolGuid
+  gEfiSmbiosProtocolGuid
+
+[FixedPcd]
+  gOpenSfiPkgTokenSpaceGuid.PcdOpenSfiAcpiInstallPcieSsdt
+  gOpenSfiPkgTokenSpaceGuid.PcdOpenSfiAcpiInstallPeriphSsdt
+  gOpenSfiPkgTokenSpaceGuid.PcdOpenSfiAcpiScopeStyle
+  gOpenSfiPkgTokenSpaceGuid.PcdOpenSfiSmbiosReplaceType9
+  gOpenSfiPkgTokenSpaceGuid.PcdOpenSfiPciEnumValTplNotify
+
+[Depex]
+  TRUE

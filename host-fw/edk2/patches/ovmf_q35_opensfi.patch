@@ -1,0 +1,57 @@
+diff --git a/OvmfPkg/OvmfPkgX64.dsc b/OvmfPkg/OvmfPkgX64.dsc
+index a12ea98..98c5a93 100644
+--- a/OvmfPkg/OvmfPkgX64.dsc
++++ b/OvmfPkg/OvmfPkgX64.dsc
+@@ -266,8 +266,16 @@
+   S3BootScriptLib|MdeModulePkg/Library/PiDxeS3BootScriptLib/DxeS3BootScriptLib.inf
+   SmbusLib|MdePkg/Library/BaseSmbusLibNull/BaseSmbusLibNull.inf
+   OrderedCollectionLib|MdePkg/Library/BaseOrderedCollectionRedBlackTreeLib/BaseOrderedCollectionRedBlackTreeLib.inf
++  OpenSfiCoreLib|OpenSfiPkg/Library/BaseOpenSfiCoreLib/BaseOpenSfiCoreLib.inf
++  OpenSfiValLib|OpenSfiPkg/Library/OpenSfiValLibQemuQ35/OpenSfiValLibQemuQ35.inf
++  OpenSfiRollbackStoreLib|OpenSfiPkg/Library/OpenSfiRollbackStoreLibNull/OpenSfiRollbackStoreLibNull.inf
+ 
+ !include OvmfPkg/Include/Dsc/OvmfTpmLibs.dsc.inc
++!if $(TPM2_ENABLE) == TRUE
++[LibraryClasses.common.PEIM]
++  OpenSfiRollbackStoreLib|OpenSfiPkg/Library/OpenSfiRollbackStoreLibTpm2/OpenSfiRollbackStoreLibTpm2.inf
++[LibraryClasses]
++!endif
+ !include OvmfPkg/Include/Dsc/ShellLibs.dsc.inc
+ !include OvmfPkg/Include/Dsc/OvmfTlsLibs.dsc.inc
+ 
+@@ -819,6 +827,7 @@
+       MemDebugLogLib|OvmfPkg/Library/MemDebugLogLib/MemDebugLogPeiLib.inf
+ !endif
+   }
++  OpenSfiPkg/OpenSfiPei/OpenSfiPei.inf
+ 
+   UefiCpuPkg/Universal/Acpi/S3Resume2Pei/S3Resume2Pei.inf {
+     <LibraryClasses>
+@@ -1013,6 +1022,7 @@
+       NULL|OvmfPkg/Library/SmbiosVersionLib/DetectSmbiosVersionLib.inf
+   }
+   OvmfPkg/SmbiosPlatformDxe/SmbiosPlatformDxe.inf
++  OpenSfiPkg/OpenSfiDxe/OpenSfiDxe.inf
+ 
+   #
+   # ACPI Support
+diff --git a/OvmfPkg/OvmfPkgX64.fdf b/OvmfPkg/OvmfPkgX64.fdf
+index 3d1d33e..4b335b6 100644
+--- a/OvmfPkg/OvmfPkgX64.fdf
++++ b/OvmfPkg/OvmfPkgX64.fdf
+@@ -133,6 +133,7 @@ INF  MdeModulePkg/Universal/StatusCodeHandler/Pei/StatusCodeHandlerPei.inf
+   INF  OvmfPkg/Tcg/TdTcg2Pei/TdTcg2Pei.inf
+ !endif
+ INF  OvmfPkg/PlatformPei/PlatformPei.inf
++INF  OpenSfiPkg/OpenSfiPei/OpenSfiPei.inf
+ INF  MdeModulePkg/Core/DxeIplPeim/DxeIpl.inf
+ INF  UefiCpuPkg/Universal/Acpi/S3Resume2Pei/S3Resume2Pei.inf
+ !if $(SMM_REQUIRE) == TRUE
+@@ -258,6 +259,7 @@ INF  MdeModulePkg/Bus/Isa/Ps2KeyboardDxe/Ps2KeyboardDxe.inf
+ 
+ INF  MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
+ INF  OvmfPkg/SmbiosPlatformDxe/SmbiosPlatformDxe.inf
++INF  OpenSfiPkg/OpenSfiDxe/OpenSfiDxe.inf
+ 
+ INF  MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
+ INF  OvmfPkg/AcpiPlatformDxe/AcpiPlatformDxe.inf

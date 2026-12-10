@@ -1,0 +1,54 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "qemu-q35-baseline"
+  revision: 1
+  vendor: "OCP"
+  chassis: "1U"
+  description: "QEMU x86_64 Q35 Reference Baseline Policy (Shared by EDK2 and coreboot)"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0x0F
+      max_speed_mtps: 4800
+      max_mem_limit_mb: 0
+      ecc_required: true
+      interleave_enabled: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "SLOT_1_PRIMARY_X8"
+            enabled: true
+            bifurcation: "x8"
+            max_link_speed: 4
+            slot_power_limit_watts: 75
+            physical_slot_number: 1
+            hotplug: "managed"
+            cxl_supported: false
+            clocking:
+              domain: "common"
+              refclk_source_id: 0
+            slot_metadata:
+              designation: "PCIe Slot 1 (Rear x8)"
+              form_factor: "cem_x8"
+              physical_location: "rear"
+          - port_index: 1
+            name: "SLOT_2_NVME_X4"
+            enabled: true
+            bifurcation: "x4"
+            max_link_speed: 4
+            slot_power_limit_watts: 25
+            physical_slot_number: 2
+            hotplug: "basic"
+            cxl_supported: false
+            slot_metadata:
+              designation: "M.2 NVMe Bay 0"
+              form_factor: "m_2"
+              physical_location: "internal"

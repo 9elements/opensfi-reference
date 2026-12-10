@@ -1,0 +1,18 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "upcic-silicon-example"
+version = "0.1.0"
+description = "Reference out-of-tree upcic.plugins southbound C codegen backend"
+requires-python = ">=3.10"
+
+[project.entry-points."upcic.plugins"]
+"example:southbound-c" = "upcic_silicon_example.plugin:SouthboundSiliconPlugin"
+
+[tool.setuptools.packages.find]
+where = ["."]

@@ -1,0 +1,30 @@
+## @file
+#  Generic OpenSfiValLib bridge delegating to a binary-FV OPEN_SFI_VAL_PROTOCOL.
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = DxeOpenSfiValProtocolLib
+  FILE_GUID                      = 9D2E5E24-8F2E-4D17-A2A4-5F3B7C0C2002
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 0.6
+  LIBRARY_CLASS                  = OpenSfiValLib|DXE_DRIVER
+
+[Sources]
+  DxeOpenSfiValProtocolLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  UefiBootServicesTableLib
+
+[Protocols]
+  gOpenSfiValProtocolGuid
+
+[Depex]
+  gOpenSfiValProtocolGuid

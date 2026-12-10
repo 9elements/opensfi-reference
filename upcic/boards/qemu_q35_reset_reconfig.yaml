@@ -1,0 +1,60 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "qemu-q35-reset-reconfig"
+  revision: 3
+  vendor: "OCP"
+  chassis: "1U"
+  description: "QEMU Q35 Tier 1 Hybrid Policy Requiring Warm-Reset Convergence"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0x0F
+      max_speed_mtps: 6400
+      max_mem_limit_mb: 0
+      ecc_required: true
+      interleave_enabled: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "SLOT_1_RESET_RECFG"
+            enabled: true
+            bifurcation: "x8"
+            max_link_speed: 4
+            slot_power_limit_watts: 75
+            physical_slot_number: 21
+            hotplug: "managed"
+            cxl_supported: true
+            clocking:
+              domain: "sris"
+              refclk_source_id: 0
+            slot_metadata:
+              designation: "Reset-Converged CXL Slot 21"
+              form_factor: "cem_x16"
+              physical_location: "rear"
+          - port_index: 1
+            name: "SLOT_2_POST_RESET"
+            enabled: true
+            bifurcation: "x4"
+            max_link_speed: 4
+            slot_power_limit_watts: 25
+            physical_slot_number: 22
+            hotplug: "managed"
+            cxl_supported: false
+            slot_metadata:
+              designation: "Post-Reset NVMe Bay 22"
+              form_factor: "m_2"
+              physical_location: "internal"
+
+vendor_extensions:
+  qemu_q35:
+    require_warm_reset: true
+    pcie_eq_preset: 7
+    cxl_hdm_decoders: 2

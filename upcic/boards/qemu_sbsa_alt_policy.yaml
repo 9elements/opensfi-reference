@@ -1,0 +1,100 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "qemu-sbsa-alt-policy"
+  revision: 2
+  vendor: "OCP"
+  chassis: "2U"
+  description: "QEMU ARM64 SBSA alternate signed policy staged via flash1"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0xFF
+      max_speed_mtps: 5600
+      max_mem_limit_mb: 0
+      ecc_required: true
+      interleave_enabled: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "SBSA_CXL_ACCEL_ALT"
+            enabled: true
+            bifurcation: "x16"
+            max_link_speed: 5
+            slot_power_limit_watts: 150
+            physical_slot_number: 11
+            hotplug: "managed"
+            cxl_supported: true
+            clocking:
+              domain: "sris"
+              refclk_source_id: 1
+            slot_metadata:
+              designation: "Rear CXL Accelerator Slot 11"
+              form_factor: "cem_x16"
+              physical_location: "rear"
+      - complex_id: 1
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "SBSA_NVME_DISABLED"
+            enabled: false
+            bifurcation: "x8"
+            max_link_speed: 4
+            slot_power_limit_watts: 25
+            physical_slot_number: 12
+            hotplug: "disabled"
+            cxl_supported: false
+            slot_metadata:
+              designation: "Disabled Front Storage Bay"
+              form_factor: "e1_s"
+              physical_location: "front"
+    gpios:
+      - group_name: "SBSA_BOARD_CTRL"
+        pins:
+          - pin_number: 4
+            name: "RISER0_PRSNT_N"
+            direction: "in"
+            active_level: 0
+            interrupt: "edge_falling"
+          - pin_number: 9
+            name: "BMC_VR_FAULT_N"
+            direction: "in"
+            active_level: 0
+            interrupt: "level_low"
+    board_peripherals:
+      - type: "i2c_device"
+        label: "INLET_TEMP_0"
+        instance_uid: 0
+        bus_index: 0
+        bus_address: 0x48
+        clock_freq_hz: 400000
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-tmp75"
+      - type: "i2c_device"
+        label: "MB_FRU_EEPROM"
+        instance_uid: 1
+        bus_index: 1
+        bus_address: 0x50
+        clock_freq_hz: 100000
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-fru-eeprom"
+      - type: "uart"
+        label: "DEBUG_PL011_DESC"
+        instance_uid: 0
+        bus_index: 0
+        clock_freq_hz: 115200
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-board-uart"
+
+vendor_extensions:
+  qemu_sbsa:
+    serdes_tx_eq_tap: 7
+    vr_pmbus_margin_mv: 15

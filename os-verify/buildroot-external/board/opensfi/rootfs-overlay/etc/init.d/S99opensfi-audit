@@ -1,0 +1,21 @@
+#!/bin/sh
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+case "$1" in
+  start)
+    FW_MODE=""
+    if [ -r /sys/firmware/qemu_fw_cfg/by_name/opt/opensfi/os_mode/raw ]; then
+      FW_MODE="$(tr -d '\000\r\n' < /sys/firmware/qemu_fw_cfg/by_name/opt/opensfi/os_mode/raw)"
+    fi
+    if grep -q "opensfi.audit=1" /proc/cmdline || echo "${FW_MODE}" | grep -q "audit"; then
+      /usr/bin/opensfi-os-audit
+    fi
+    if grep -q "opensfi.poweroff=1" /proc/cmdline || echo "${FW_MODE}" | grep -q "poweroff"; then
+      sync
+      poweroff -f
+    fi
+    ;;
+  *)
+    ;;
+esac
+exit 0

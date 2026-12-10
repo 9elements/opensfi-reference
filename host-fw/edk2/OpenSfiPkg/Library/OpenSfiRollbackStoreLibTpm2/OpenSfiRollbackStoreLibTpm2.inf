@@ -1,0 +1,43 @@
+## @file
+#  EDK2 SecurityPkg TPM 2.0 implementation of OpenSfiRollbackStoreLib.
+#
+#  Delegates all TPM transport details (TIS FIFO, PTP CRB, SPI, I2C, FF-A,
+#  or SVSM) to the platform's native Tpm2DeviceLib and Tpm2CommandLib.
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = OpenSfiRollbackStoreLibTpm2
+  FILE_GUID                      = 9D2E5E24-8F2E-4D17-A2A4-5F3B7C0C1011
+  MODULE_TYPE                    = PEIM
+  VERSION_STRING                 = 0.5
+  LIBRARY_CLASS                  = OpenSfiRollbackStoreLib|PEIM
+
+[Sources]
+  OpenSfiRollbackStoreLibTpm2.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SecurityPkg/SecurityPkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  PcdLib
+  Tpm2CommandLib
+
+[Guids]
+  gEfiTpmDeviceInstanceNoneGuid
+  gEfiTpmDeviceInstanceTpm12Guid
+
+[Pcd]
+  gEfiSecurityPkgTokenSpaceGuid.PcdTpmInstanceGuid
+  gOpenSfiTokenSpaceGuid.PcdOpenSfiTpm2NvRollbackIndex
+
+[Depex]
+  gPeiTpmInitializationDonePpiGuid

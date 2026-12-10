@@ -1,0 +1,10 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+target_name: "ocp-dcmhs-x86-2s-ref"
+target_soc_id: 0x00000000
+complex_mapping:
+  "0": "SOC_IO_COMPLEX_0"
+  "1": "SOC_IO_COMPLEX_1"
+  "2": "SOC_IO_COMPLEX_2"
+  "3": "SOC_IO_COMPLEX_3"

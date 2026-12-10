@@ -1,0 +1,57 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "qemu-bifur-2x8"
+  revision: 2
+  vendor: "OCP"
+  chassis: "2U"
+  description: "QEMU Bifurcation Alternate Policy (2x8 Gen5 Split, Zero BIOS Rebuild)"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0x0F
+      max_speed_mtps: 5600
+      max_mem_limit_mb: 0
+      ecc_required: true
+      interleave_enabled: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "OPENSFI_PE0_2X8_A"
+            enabled: true
+            bifurcation: "x8"
+            max_link_speed: 5
+            slot_power_limit_watts: 75
+            physical_slot_number: 1
+            hotplug: "basic"
+            cxl_supported: false
+            clocking:
+              domain: "common"
+              refclk_source_id: 0
+            slot_metadata:
+              designation: "PCIe Riser PE0A (x8)"
+              form_factor: "cem_x8"
+              physical_location: "rear"
+          - port_index: 1
+            name: "OPENSFI_PE0_2X8_B"
+            enabled: true
+            bifurcation: "x8"
+            max_link_speed: 5
+            slot_power_limit_watts: 75
+            physical_slot_number: 2
+            hotplug: "basic"
+            cxl_supported: false
+            clocking:
+              domain: "common"
+              refclk_source_id: 0
+            slot_metadata:
+              designation: "PCIe Riser PE0B (x8)"
+              form_factor: "cem_x8"
+              physical_location: "rear"

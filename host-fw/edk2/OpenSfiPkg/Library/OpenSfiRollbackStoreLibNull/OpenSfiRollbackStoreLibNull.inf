@@ -1,0 +1,21 @@
+## @file
+#  Null implementation of OpenSfiRollbackStoreLib (platforms without NV store).
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = OpenSfiRollbackStoreLibNull
+  FILE_GUID                      = 9D2E5E24-8F2E-4D17-A2A4-5F3B7C0C1010
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 0.5
+  LIBRARY_CLASS                  = OpenSfiRollbackStoreLib
+
+[Sources]
+  OpenSfiRollbackStoreLibNull.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec

@@ -1,0 +1,54 @@
+## @file
+#  openSFI FAS v0.5 Unified PEI Orchestrator (XIP-safe, ARM64 + x86_64).
+#
+#  Supports both Co-Processor/Pre-AP (ingests Firmware Handoff Transfer List
+#  from TF-A via gOpenSfiArmTransferListPpiGuid) and Host-Orchestrated profiles
+#  (allocates Transfer List inside a permanent-migrating GUID HOB and executes
+#  manifest-ordered openSFI VAL stages with real TimerLib latency telemetry).
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = OpenSfiPei
+  FILE_GUID                      = 4F50454E-5346-4950-4549-000000000001
+  MODULE_TYPE                    = PEIM
+  VERSION_STRING                 = 0.5
+  ENTRY_POINT                    = OpenSfiPeiEntryPoint
+
+[Sources]
+  OpenSfiPei.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  PeimEntryPoint
+  PeiServicesLib
+  HobLib
+  IoLib
+  BaseMemoryLib
+  DebugLib
+  PcdLib
+  TimerLib
+  OpenSfiCoreLib
+  OpenSfiValLib
+  OpenSfiRollbackStoreLib
+
+[Guids]
+  gOpenSfiTransferListHobGuid
+
+[Ppis]
+  gOpenSfiPpiGuid
+  gOpenSfiArmTransferListPpiGuid
+
+[Pcd]
+  gOpenSfiTokenSpaceGuid.PcdOpenSfiTransferListSize
+  gOpenSfiTokenSpaceGuid.PcdOpenSfiInputFlags
+
+[Depex]
+  gEfiPeiMemoryDiscoveredPpiGuid

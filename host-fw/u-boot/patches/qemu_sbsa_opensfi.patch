@@ -1,0 +1,192 @@
+diff --git a/board/emulation/qemu-sbsa/Makefile b/board/emulation/qemu-sbsa/Makefile
+index bacae320..07038993 100644
+--- a/board/emulation/qemu-sbsa/Makefile
++++ b/board/emulation/qemu-sbsa/Makefile
+@@ -3,6 +3,17 @@
+ obj-y	+= qemu-sbsa.o
+ obj-y	+= lowlevel_init.o
+ obj-y	+= smc.o
++obj-y	+= opensfi_uboot.o
++obj-y	+= opensfi_core/src/common/TransferList.o
++obj-y	+= opensfi_core/src/common/UpciWire.o
++obj-y	+= opensfi_core/src/common/SfiCrypto.o
++obj-y	+= opensfi_core/src/common/OpenSfiFdtAdapter.o
++obj-y	+= opensfi_core/src/common/OpenSfiSmbiosAcpi.o
++obj-y	+= opensfi_core/vals/qemu_sbsa/QemuSbsaVal.o
++
++ccflags-y += -include linux/types.h \
++             -I$(srctree)/board/emulation/qemu-sbsa/opensfi_core/include \
++             -I$(srctree)/board/emulation/qemu-sbsa/opensfi_core/vals/qemu_sbsa
+ 
+ obj-$(CONFIG_GENERATE_ACPI_TABLE) += dsdt_generated.o
+ obj-$(CONFIG_GENERATE_ACPI_TABLE) += acpi.o
+diff --git a/board/emulation/qemu-sbsa/acpi.c b/board/emulation/qemu-sbsa/acpi.c
+index 80678094..711d7a8a 100644
+--- a/board/emulation/qemu-sbsa/acpi.c
++++ b/board/emulation/qemu-sbsa/acpi.c
+@@ -14,6 +14,8 @@
+ #include <dm/read.h>
+ #include <dm/uclass.h>
+ 
++#include "qemu-sbsa.h"
++
+ #define SBSAQEMU_MADT_GIC_VBASE          0x2c020000
+ #define SBSAQEMU_MADT_GIC_HBASE          0x2c010000
+ #define SBSAQEMU_MADT_GIC_PMU_IRQ        23
+@@ -195,3 +197,10 @@ static int acpi_write_pptt(struct acpi_ctx *ctx, const struct acpi_writer *entry
+ };
+ 
+ ACPI_WRITER(5pptt, "PPTT", acpi_write_pptt, 0);
++
++static int sbsa_write_opensfi_acpi(struct acpi_ctx *ctx, const struct acpi_writer *entry)
++{
++	return opensfi_uboot_write_acpi(ctx);
++}
++
++ACPI_WRITER(6opensfi, "OPENSFI", sbsa_write_opensfi_acpi, 0);
+diff --git a/board/emulation/qemu-sbsa/lowlevel_init.S b/board/emulation/qemu-sbsa/lowlevel_init.S
+index c997721a..2d1e8261 100644
+--- a/board/emulation/qemu-sbsa/lowlevel_init.S
++++ b/board/emulation/qemu-sbsa/lowlevel_init.S
+@@ -13,10 +13,13 @@
+ 
+ .global save_boot_params
+ save_boot_params:
+-	/* The firmware provided ATAG/FDT address can be found in r2/x0 */
+-	adr	x8, fw_dtb_pointer
+-	str	x0, [x8]
+-
++	/* Save FDT (x0) and Firmware Handoff v2 registers (x1=sig, x3=TL addr)
++	 * into NS DRAM scratch @ 0x100000FE000 (never write to XIP CFI pflash). */
++	movz	x8, #0x0100, lsl #32
++	movk	x8, #0x000f, lsl #16
++	movk	x8, #0xe000
++	stp	x0, x1, [x8, #0]
++	stp	x2, x3, [x8, #16]
+ 
+ 	/* Returns */
+ 	b	save_boot_params_ret
+diff --git a/board/emulation/qemu-sbsa/qemu-sbsa.c b/board/emulation/qemu-sbsa/qemu-sbsa.c
+index 30b3a41a..9eb8a819 100644
+--- a/board/emulation/qemu-sbsa/qemu-sbsa.c
++++ b/board/emulation/qemu-sbsa/qemu-sbsa.c
+@@ -86,6 +86,8 @@ struct mm_region *mem_map = qemu_sbsa_mem_map;
+ 
+ int board_late_init(void)
+ {
++	opensfi_uboot_run_stages();
++
+ 	/* start usb so that usb keyboard can be used as input device */
+ 	if (CONFIG_IS_ENABLED(USB_KEYBOARD))
+ 		usb_init();
+@@ -133,11 +135,14 @@ static int fdtdec_fix_cpus(void *fdt_blob)
+ 			continue;
+ 
+ 		mpidr = 0;
+-		ret = smc_get_mpidr(i, &mpidr);
++		ret = opensfi_uboot_get_mpidr(i, &mpidr);
+ 		if (ret) {
+-			log_warning("Failed to get MPIDR for processor %lld from SMC: %d\n",
+-				    i, ret);
+-			mpidr = i;
++			ret = smc_get_mpidr(i, &mpidr);
++			if (ret) {
++				log_warning("Failed to get MPIDR for processor %lld: %d\n",
++					    i, ret);
++				mpidr = i;
++			}
+ 		}
+ 
+ 		ret = fdt_setprop_string(fdt_blob, off, "compatible", "arm,armv8");
+@@ -168,9 +173,12 @@ static int fdtdec_fix_gic(void *fdt)
+ 	int offs, ret;
+ 	u64 reg[10];
+ 
+-	/* Invoke SMC to get real base-address */
+-	smc_get_gic_dist_base(&gic_dist_base);
+-	smc_get_gic_redist_base(&gic_redist_base);
++	/* Prefer openSFI Transfer List (0x1006); fall back to legacy SMC only if absent. */
++	if (opensfi_uboot_get_gic(&gic_dist_base, &gic_redist_base, &gic_its_base) != 0) {
++		smc_get_gic_dist_base(&gic_dist_base);
++		smc_get_gic_redist_base(&gic_redist_base);
++		smc_get_gic_its_base(&gic_its_base);
++	}
+ 
+ 	if ((gic_dist_base != SBSA_GIC_DIST_BASE_ADDR) ||
+ 	    (gic_redist_base != SBSA_GIC_REDIST_BASE_ADDR)) {
+@@ -194,8 +202,6 @@ static int fdtdec_fix_gic(void *fdt)
+ 		ret = fdt_setprop_inplace(fdt, offs, "reg", reg, sizeof(reg));
+ 	}
+ 
+-	smc_get_gic_its_base(&gic_its_base);
+-
+ 	if (gic_its_base != 0) {
+ 		offs = fdt_path_offset(fdt, "/interrupt-controller/msi-controller");
+ 		if (offs < 0)
+diff --git a/board/emulation/qemu-sbsa/qemu-sbsa.h b/board/emulation/qemu-sbsa/qemu-sbsa.h
+index 391a70bd..cd0b4d92 100644
+--- a/board/emulation/qemu-sbsa/qemu-sbsa.h
++++ b/board/emulation/qemu-sbsa/qemu-sbsa.h
+@@ -36,3 +36,10 @@ int smc_get_gic_redist_base(u64 *base);
+  * @return 0 if OK, other -ve on error
+  */
+ int smc_get_gic_its_base(u64 *base);
++
++/* openSFI Transfer List consumer helpers (zero legacy SiP SMCs) */
++int opensfi_uboot_get_mpidr(unsigned long id, u64 *mpidr);
++int opensfi_uboot_get_gic(u64 *dist, u64 *redist, u64 *its);
++void opensfi_uboot_run_stages(void);
++struct acpi_ctx;
++int opensfi_uboot_write_acpi(struct acpi_ctx *ctx);
+diff --git a/configs/qemu-arm-sbsa_defconfig b/configs/qemu-arm-sbsa_defconfig
+index a75dd74b..99ca1726 100644
+--- a/configs/qemu-arm-sbsa_defconfig
++++ b/configs/qemu-arm-sbsa_defconfig
+@@ -2,11 +2,16 @@ CONFIG_ARM=y
+ CONFIG_ARCH_QEMU=y
+ CONFIG_TARGET_QEMU_ARM_SBSA=y
+ CONFIG_EFI_VARIABLE_NO_STORE=y
++CONFIG_BOOTDELAY=0
+ CONFIG_USE_BOOTCOMMAND=y
+-CONFIG_BOOTCOMMAND="bootflow scan"
++CONFIG_BOOTCOMMAND="scsi scan; if load scsi 0:0 0x10002000000 uEnv.txt; then env import -t 0x10002000000 ${filesize}; else setenv bootargs console=ttyAMA0,115200 acpi=force opensfi.audit=1 opensfi.poweroff=1; fi; if load scsi 0:0 0x10002000000 Image && setenv ksz ${filesize} && load scsi 0:0 0x10006000000 rootfs.cpio.gz; then bootefi 0x10002000000:${ksz} 0x10006000000:${filesize}; fi"
+ # CONFIG_BOARD_INIT is not set
++CONFIG_CMD_FAT=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_HUSH_PARSER=y
+ CONFIG_EFI_PARTITION=y
+ CONFIG_PARTITION_TYPE_GUID=y
+ CONFIG_EFI_MEDIA=y
+ CONFIG_FS_FAT=y
++CONFIG_GENERATE_SMBIOS_TABLE=y
+ CONFIG_UNIT_TEST=y
+diff --git a/lib/smbios.c b/lib/smbios.c
+index afde6401..867a8d08 100644
+--- a/lib/smbios.c
++++ b/lib/smbios.c
+@@ -1991,6 +1991,17 @@ static int smbios_write_type127(ulong *current, int *handle,
+ 	return len;
+ }
+ 
++__weak int board_smbios_write_extra(ulong *current, int *handle)
++{
++	return 0;
++}
++
++static int smbios_write_board_extra(ulong *current, int *handle,
++				    struct smbios_ctx *ctx)
++{
++	return board_smbios_write_extra(current, handle);
++}
++
+ static struct smbios_write_method smbios_write_funcs[] = {
+ 	{ smbios_write_type0, "bios", },
+ 	{ smbios_write_type1, "system", },
+@@ -2009,6 +2020,7 @@ static struct smbios_write_method smbios_write_funcs[] = {
+ 	{ smbios_write_type19, "memory-array-mapped-address"},
+ #endif
+ 	{ smbios_write_type32, },
++	{ smbios_write_board_extra, },
+ 	{ smbios_write_type127 },
+ };
+ 

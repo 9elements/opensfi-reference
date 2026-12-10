@@ -1,0 +1,35 @@
+/** @file
+ *  openSFI FAS v0.5 Status Codes.
+ *
+ *  Copyright 2026 Google LLC
+ *  SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+
+#ifndef OPENSFI_STATUS_H_
+#define OPENSFI_STATUS_H_
+
+#include <stdint.h>
+
+typedef uint64_t SFIStatus;
+
+#define SFI_ERROR_BIT                    (1ULL << 63)
+#define SFI_ENCODE_ERROR(Code)           (SFI_ERROR_BIT | (uint64_t)(Code))
+#define SFI_IS_ERROR(Status)             (((Status) & SFI_ERROR_BIT) != 0ULL)
+
+#define SFI_SUCCESS                      0ULL
+#define SFI_STATUS_INVALID_PARAMETER     SFI_ENCODE_ERROR(1)
+#define SFI_STATUS_UNSUPPORTED_SOC       SFI_ENCODE_ERROR(2)
+#define SFI_STATUS_UNSUPPORTED_STAGE     SFI_ENCODE_ERROR(3)
+#define SFI_STATUS_UNSUPPORTED_OP        SFI_ENCODE_ERROR(4)
+#define SFI_STATUS_OUT_OF_MEMORY         SFI_ENCODE_ERROR(5)
+#define SFI_STATUS_BUFFER_TOO_SMALL      SFI_ENCODE_ERROR(6)
+#define SFI_STATUS_TRANSFER_LIST_FULL    SFI_ENCODE_ERROR(7)
+#define SFI_STATUS_INVALID_FORMAT        SFI_ENCODE_ERROR(8)
+#define SFI_STATUS_CHECKSUM_MISMATCH     SFI_ENCODE_ERROR(9)
+#define SFI_STATUS_SECURITY_VIOLATION    SFI_ENCODE_ERROR(10)
+#define SFI_STATUS_NOT_FOUND             SFI_ENCODE_ERROR(11)
+#define SFI_STATUS_DEVICE_ERROR          SFI_ENCODE_ERROR(12)
+#define SFI_STATUS_RECONFIG_REQUIRED     SFI_ENCODE_ERROR(13)
+#define SFI_STATUS_RESET_REQUIRED        SFI_ENCODE_ERROR(14)
+
+#endif /* OPENSFI_STATUS_H_ */

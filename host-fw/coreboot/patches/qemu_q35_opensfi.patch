@@ -1,0 +1,129 @@
+diff --git a/src/acpi/acpi.c b/src/acpi/acpi.c
+index e6af6384..79eb3d01 100644
+--- a/src/acpi/acpi.c
++++ b/src/acpi/acpi.c
+@@ -1656,6 +1656,13 @@ static unsigned long write_acpi_tables(const unsigned long start)
+ 
+ 		acpi_add_table(rsdp, ssdt);
+ 
++		for (dev = all_devices; dev; dev = dev->next) {
++			if (dev->enabled && dev->ops && dev->ops->write_acpi_tables) {
++				current = dev->ops->write_acpi_tables(dev, current, rsdp);
++				current = acpi_align_current(current);
++			}
++		}
++
+ 		return current;
+ 	}
+ 
+diff --git a/src/commonlib/bsd/include/commonlib/bsd/cbmem_id.h b/src/commonlib/bsd/include/commonlib/bsd/cbmem_id.h
+index afbf905e..c46e8eb5 100644
+--- a/src/commonlib/bsd/include/commonlib/bsd/cbmem_id.h
++++ b/src/commonlib/bsd/include/commonlib/bsd/cbmem_id.h
+@@ -97,6 +97,7 @@
+ #define CBMEM_ID_CSE_INFO	0x4553435F
+ #define CBMEM_ID_CSE_BP_INFO	0x42455343
+ #define CBMEM_ID_AMD_OPENSIL	0x4153494C
++#define CBMEM_ID_OPENSFI_TL	0x53464954
+ #define CBMEM_ID_PVMFW		0x666d7670
+ #define CBMEM_ID_BOOT_MODE	0x444D5442
+ #define CBMEM_ID_BOOT_REASON	0x4E525442
+@@ -192,6 +193,7 @@
+ 	{ CBMEM_ID_CSE_INFO,		"CSE SPECIFIC INFO"},\
+ 	{ CBMEM_ID_CSE_BP_INFO,		"CSE BP INFO"}, \
+ 	{ CBMEM_ID_AMD_OPENSIL,		"OPENSIL DATA"}, \
++	{ CBMEM_ID_OPENSFI_TL,		"OPENSFI TL "}, \
+ 	{ CBMEM_ID_PVMFW,		"PVMFW      "}, \
+ 	{ CBMEM_ID_BOOT_MODE,		"BOOT MODE  "}, \
+ 	{ CBMEM_ID_BOOT_REASON,		"BOOT REASON"}, \
+diff --git a/src/mainboard/emulation/qemu-q35/Makefile.mk b/src/mainboard/emulation/qemu-q35/Makefile.mk
+index fce5a392..dd8429b7 100644
+--- a/src/mainboard/emulation/qemu-q35/Makefile.mk
++++ b/src/mainboard/emulation/qemu-q35/Makefile.mk
+@@ -3,6 +3,12 @@
+ bootblock-y += bootblock.c
+ 
+ romstage-y += ../qemu-i440fx/memmap.c
++romstage-y += opensfi_cb/opensfi_romstage.c
++romstage-y += opensfi_core/src/common/TransferList.c
++romstage-y += opensfi_core/src/common/UpciWire.c
++romstage-y += opensfi_core/src/common/SfiCrypto.c
++romstage-y += opensfi_core/src/common/OpenSfiSmbiosAcpi.c
++romstage-y += opensfi_core/vals/qemu_q35/QemuQ35Val.c
+ 
+ postcar-y += ../qemu-i440fx/memmap.c
+ postcar-y += ../qemu-i440fx/exit_car.S
+@@ -11,6 +17,19 @@ ramstage-y += ../qemu-i440fx/memmap.c
+ ramstage-y += ../qemu-i440fx/northbridge.c
+ ramstage-y += ../qemu-i440fx/rom_media.c
+ ramstage-y += cpu.c
++ramstage-y += opensfi_cb/opensfi_ramstage.c
++ramstage-y += opensfi_core/src/common/TransferList.c
++ramstage-y += opensfi_core/src/common/UpciWire.c
++ramstage-y += opensfi_core/src/common/SfiCrypto.c
++ramstage-y += opensfi_core/src/common/OpenSfiSmbiosAcpi.c
++ramstage-y += opensfi_core/vals/qemu_q35/QemuQ35Val.c
++
++CPPFLAGS_romstage += -Isrc/mainboard/emulation/qemu-q35/opensfi_core/include \
++                     -Isrc/mainboard/emulation/qemu-q35/opensfi_core/vals/qemu_q35 \
++                     -Isrc/mainboard/emulation/qemu-q35/opensfi_policies
++CPPFLAGS_ramstage += -Isrc/mainboard/emulation/qemu-q35/opensfi_core/include \
++                     -Isrc/mainboard/emulation/qemu-q35/opensfi_core/vals/qemu_q35 \
++                     -Isrc/mainboard/emulation/qemu-q35/opensfi_policies
+ 
+ all-y += ../qemu-i440fx/bootmode.c
+ all-y += ../qemu-i440fx/fw_cfg.c
+diff --git a/src/mainboard/emulation/qemu-q35/mainboard.c b/src/mainboard/emulation/qemu-q35/mainboard.c
+index 1ff4c04d..c7a416cf 100644
+--- a/src/mainboard/emulation/qemu-q35/mainboard.c
++++ b/src/mainboard/emulation/qemu-q35/mainboard.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ 
++#include <acpi/acpi.h>
+ #include <device/device.h>
+ #include <device/pci.h>
+ #include <device/pci_ops.h>
+@@ -63,9 +64,24 @@ static void qemu_nb_read_resources(struct device *dev)
+ }
+ 
+ 
++#if CONFIG(GENERATE_SMBIOS_TABLES)
++int opensfi_cb_write_smbios(struct device *dev, int *handle, unsigned long *current);
++#endif
++#if CONFIG(HAVE_ACPI_TABLES)
++unsigned long opensfi_cb_write_acpi_tables(const struct device *dev,
++					   unsigned long current,
++					   acpi_rsdp_t *rsdp);
++#endif
++
+ struct device_operations nb_operations = {
+ 	.read_resources   = qemu_nb_read_resources,
+ 	.set_resources    = pci_dev_set_resources,
+ 	.enable_resources = pci_dev_enable_resources,
+ 	.init             = qemu_nb_init,
++#if CONFIG(GENERATE_SMBIOS_TABLES)
++	.get_smbios_data  = opensfi_cb_write_smbios,
++#endif
++#if CONFIG(HAVE_ACPI_TABLES)
++	.write_acpi_tables = opensfi_cb_write_acpi_tables,
++#endif
+ };
+diff --git a/src/mainboard/emulation/qemu-q35/romstage.c b/src/mainboard/emulation/qemu-q35/romstage.c
+index fe5f7f92..acb948df 100644
+--- a/src/mainboard/emulation/qemu-q35/romstage.c
++++ b/src/mainboard/emulation/qemu-q35/romstage.c
+@@ -6,6 +6,7 @@
+ #include <device/pci_ops.h>
+ 
+ #include "q35.h"
++#include "opensfi_cb/opensfi_cb.h"
+ 
+ void mainboard_romstage_entry(void)
+ {
+@@ -30,4 +31,5 @@ void mainboard_romstage_entry(void)
+ 	}
+ 
+ 	cbmem_recovery(false);
++	opensfi_romstage_init();
+ }

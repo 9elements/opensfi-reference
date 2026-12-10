@@ -1,0 +1,57 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "qemu-sbsa-server"
+  revision: 1
+  vendor: "OCP"
+  chassis: "2U"
+  description: "QEMU ARM64 SBSA Reference Server Policy (TF-A BL2 Firmware Handoff)"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0xFF
+      max_speed_mtps: 4800
+      max_mem_limit_mb: 0
+      ecc_required: true
+      interleave_enabled: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "SBSA_NVME_ARRAY"
+            enabled: true
+            bifurcation: "x4x4x4x4"
+            max_link_speed: 5
+            slot_power_limit_watts: 25
+            physical_slot_number: 1
+            hotplug: "disabled"
+            slot_metadata:
+              designation: "Front E1.S Storage Bay"
+              form_factor: "e1_s"
+              physical_location: "front"
+      - complex_id: 1
+        die_id: 0
+        total_lanes: 16
+        ports:
+          - port_index: 0
+            name: "SBSA_ACCEL_X16"
+            enabled: true
+            bifurcation: "x16"
+            max_link_speed: 5
+            slot_power_limit_watts: 150
+            physical_slot_number: 5
+            hotplug: "managed"
+            cxl_supported: true
+            clocking:
+              domain: "sris"
+              refclk_source_id: 1
+            slot_metadata:
+              designation: "Rear Accelerator Slot"
+              form_factor: "cem_x16"
+              physical_location: "rear"

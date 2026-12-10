@@ -1,0 +1,32 @@
+diff --git a/plat/arm/board/neoverse_rd/common/nrd_image_load.c b/plat/arm/board/neoverse_rd/common/nrd_image_load.c
+index ff2a24d..a15d067 100644
+--- a/plat/arm/board/neoverse_rd/common/nrd_image_load.c
++++ b/plat/arm/board/neoverse_rd/common/nrd_image_load.c
+@@ -293,6 +293,27 @@ static int plat_nrd_append_config_node(void)
+ 		ERROR("Failed to set pcie-mmap, ERROR: %d\n", err);
+ 	}
+ 
++	/*
++	 * Relay Cortex-M7 SCP openSFI Transfer List v2 (0x4A0FB10B) from
++	 * Root-only AP Shared SRAM (0x00034000) across the RME Root->NS
++	 * boundary into reserved NT_FW_CONFIG handoff DRAM (fdt + 0x8000).
++	 */
++	{
++		const uint32_t *scp_tl = (const uint32_t *)0x00034000UL;
++		uint32_t tl_sig = scp_tl[0];
++		uint32_t tl_used = scp_tl[2];
++
++		if ((tl_sig == 0x4A0FB10BU) && (tl_used >= 24U) &&
++		    (tl_used <= 0xC000U)) {
++			uintptr_t dst = (uintptr_t)fdt + 0x8000UL;
++
++			memcpy((void *)dst, (const void *)scp_tl, tl_used);
++			flush_dcache_range(dst, tl_used);
++			NOTICE("openSFI: BL2 relayed SCP Transfer List v2 (%u B) 0x00034000 -> NS DRAM 0x%lx\n",
++			       tl_used, (unsigned long)dst);
++		}
++	}
++
+ 	flush_dcache_range((uintptr_t)fdt, mem_params->image_info.image_size);
+ 
+ 	return 0;

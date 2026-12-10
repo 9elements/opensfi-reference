@@ -1,0 +1,26 @@
+## @file
+#  openSFI VAL Library for QEMU x86_64 Q35 (Host-Orchestrated Profile).
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = OpenSfiValLibQemuQ35
+  FILE_GUID                      = 9D2E5E24-8F2E-4D17-A2A4-5F3B7C0C1003
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 0.5
+  LIBRARY_CLASS                  = OpenSfiValLib
+  CONSTRUCTOR                    = OpenSfiValQemuQ35Constructor
+
+[Sources]
+  ../../Core/vals/qemu_q35/QemuQ35Val.c
+  ValInitQ35.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  OpenSfiCoreLib

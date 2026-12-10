@@ -1,0 +1,60 @@
+diff --git a/Platform/Qemu/SbsaQemu/SbsaQemu.dsc b/Platform/Qemu/SbsaQemu/SbsaQemu.dsc
+index 85b1027..5a1bc66 100644
+--- a/Platform/Qemu/SbsaQemu/SbsaQemu.dsc
++++ b/Platform/Qemu/SbsaQemu/SbsaQemu.dsc
+@@ -121,7 +121,10 @@ DEFINE NETWORK_HTTP_BOOT_ENABLE       = FALSE
+   PL011UartLib|ArmPlatformPkg/Library/PL011UartLib/PL011UartLib.inf
+ 
+   OemMiscLib|Platform/Qemu/SbsaQemu/OemMiscLib/OemMiscLib.inf
+-  HardwareInfoLib|Silicon/Qemu/SbsaQemu/Library/SbsaQemuHardwareInfoLib/SbsaQemuHardwareInfoLib.inf
++  OpenSfiCoreLib|OpenSfiPkg/Library/BaseOpenSfiCoreLib/BaseOpenSfiCoreLib.inf
++  OpenSfiValLib|OpenSfiPkg/Library/OpenSfiValLibQemuSbsa/OpenSfiValLibQemuSbsa.inf
++  OpenSfiRollbackStoreLib|OpenSfiPkg/Library/OpenSfiRollbackStoreLibNull/OpenSfiRollbackStoreLibNull.inf
++  HardwareInfoLib|OpenSfiPkg/Library/SbsaQemuHardwareInfoLib/DxeSbsaQemuHardwareInfoLib.inf
+ 
+   # Debug Support
+   PeCoffExtraActionLib|ArmPkg/Library/DebugPeCoffExtraActionLib/DebugPeCoffExtraActionLib.inf
+@@ -232,6 +235,7 @@ DEFINE NETWORK_HTTP_BOOT_ENABLE       = FALSE
+   PeiServicesTablePointerLib|ArmPkg/Library/PeiServicesTablePointerLib/PeiServicesTablePointerLib.inf
+ 
+   ArmPlatformLib|Silicon/Qemu/SbsaQemu/Library/SbsaQemuLib/SbsaQemuLib.inf
++  HardwareInfoLib|OpenSfiPkg/Library/SbsaQemuHardwareInfoLib/PeiSbsaQemuHardwareInfoLib.inf
+ 
+ [LibraryClasses.common.DXE_CORE]
+   HobLib|MdePkg/Library/DxeCoreHobLib/DxeCoreHobLib.inf
+@@ -597,6 +601,7 @@ DEFINE NETWORK_HTTP_BOOT_ENABLE       = FALSE
+   }
+   ArmPlatformPkg/PlatformPei/PlatformPeim.inf
+   ArmPlatformPkg/MemoryInitPei/MemoryInitPeim.inf
++  OpenSfiPkg/OpenSfiPei/OpenSfiPei.inf
+   ArmPkg/Drivers/CpuPei/CpuPei.inf
+ 
+ 
+@@ -717,6 +722,7 @@ DEFINE NETWORK_HTTP_BOOT_ENABLE       = FALSE
+   ArmPkg/Universal/Smbios/SmbiosMiscDxe/SmbiosMiscDxe.inf
+   MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
+   Silicon/Qemu/SbsaQemu/Drivers/SbsaQemuSmbiosDxe/SbsaQemuSmbiosDxe.inf
++  OpenSfiPkg/OpenSfiDxe/OpenSfiDxe.inf
+ 
+   #
+   # PCI support
+diff --git a/Platform/Qemu/SbsaQemu/SbsaQemu.fdf b/Platform/Qemu/SbsaQemu/SbsaQemu.fdf
+index 0ccc253..3a923f8 100644
+--- a/Platform/Qemu/SbsaQemu/SbsaQemu.fdf
++++ b/Platform/Qemu/SbsaQemu/SbsaQemu.fdf
+@@ -245,6 +245,7 @@ READ_LOCK_STATUS   = TRUE
+   INF ArmPkg/Universal/Smbios/SmbiosMiscDxe/SmbiosMiscDxe.inf
+   INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
+   INF Silicon/Qemu/SbsaQemu/Drivers/SbsaQemuSmbiosDxe/SbsaQemuSmbiosDxe.inf
++  INF OpenSfiPkg/OpenSfiDxe/OpenSfiDxe.inf
+ 
+   #
+   # PCI support
+@@ -300,6 +301,7 @@ READ_LOCK_STATUS   = TRUE
+   INF MdeModulePkg/Core/Pei/PeiMain.inf
+   INF ArmPlatformPkg/PlatformPei/PlatformPeim.inf
+   INF ArmPlatformPkg/MemoryInitPei/MemoryInitPeim.inf
++  INF OpenSfiPkg/OpenSfiPei/OpenSfiPei.inf
+   INF ArmPkg/Drivers/CpuPei/CpuPei.inf
+   INF MdeModulePkg/Universal/PCD/Pei/Pcd.inf
+   INF MdeModulePkg/Core/DxeIplPeim/DxeIpl.inf

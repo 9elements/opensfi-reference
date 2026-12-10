@@ -1,0 +1,8 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+target_name: "qemu-q35-ich9"
+target_soc_id: 0x808629C0
+complex_mapping:
+  "0": "Q35_MCH_RP_GROUP_0"
+  "1": "Q35_MCH_RP_GROUP_1"

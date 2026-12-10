@@ -1,0 +1,165 @@
+#!/bin/sh
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Minimal OS-level verification probe for openSFI reference guest boots.
+set -u
+
+ARCH="$(uname -m)"
+KVER="$(uname -r)"
+CPUS="$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo)"
+MEM_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+
+echo "==================== [OS-AUDIT] LINUX HANDOFF ===================="
+echo "[OS-AUDIT] kernel=${KVER} arch=${ARCH} cpus=${CPUS} mem_total_kb=${MEM_KB}"
+
+if [ -d /sys/devices/system/node ]; then
+  NUMA_COUNT="$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)"
+  NUMA_LIST=""
+  for nd in /sys/devices/system/node/node[0-9]*; do
+    [ -d "$nd" ] || continue
+    NNAME="$(basename "$nd")"
+    NCPUS="$(cat "$nd/cpulist" 2>/dev/null || echo '-')"
+    NUMA_LIST="${NUMA_LIST} ${NNAME}(cpus=${NCPUS})"
+  done
+  echo "[OS-AUDIT] numa.nodes=${NUMA_COUNT}${NUMA_LIST}"
+fi
+
+if command -v dmidecode >/dev/null 2>&1; then
+  echo "[OS-AUDIT] --- SMBIOS Type 17 (dmidecode -t 17) ---"
+  dmidecode -t 17 2>&1 | awk '
+    /^Handle / {
+      if (in_rec) {
+        printf "[OS-AUDIT] smbios.type17: locator=%s size=%s speed=%s mfg=%s part=%s\n", loc, sz, spd, mfg, part
+      }
+      in_rec=1; loc="-"; sz="-"; spd="-"; mfg="-"; part="-"
+    }
+    /^[[:space:]]+Size:/ { sub(/^[[:space:]]+Size:[[:space:]]*/, ""); sz=$0 }
+    /^[[:space:]]+Speed:/ { sub(/^[[:space:]]+Speed:[[:space:]]*/, ""); spd=$0 }
+    /^[[:space:]]+Locator:/ { sub(/^[[:space:]]+Locator:[[:space:]]*/, ""); loc=$0 }
+    /^[[:space:]]+Manufacturer:/ { sub(/^[[:space:]]+Manufacturer:[[:space:]]*/, ""); mfg=$0 }
+    /^[[:space:]]+Part Number:/ { sub(/^[[:space:]]+Part Number:[[:space:]]*/, ""); part=$0 }
+    END {
+      if (in_rec) {
+        printf "[OS-AUDIT] smbios.type17: locator=%s size=%s speed=%s mfg=%s part=%s\n", loc, sz, spd, mfg, part
+      }
+    }
+  '
+  echo "[OS-AUDIT] --- SMBIOS Type 9 (dmidecode -t 9) ---"
+  dmidecode -t 9 2>&1 | awk '
+    /^Handle / {
+      if (in_rec) {
+        printf "[OS-AUDIT] smbios.type9: desig=%s usage=%s id=%s bus=%s type=%s\n", desig, usage, sid, bus, stype
+      }
+      in_rec=1; desig="-"; usage="-"; sid="-"; bus="-"; stype="-"
+    }
+    /^[[:space:]]+Designation:/ { sub(/^[[:space:]]+Designation:[[:space:]]*/, ""); desig=$0 }
+    /^[[:space:]]+Type:/ { sub(/^[[:space:]]+Type:[[:space:]]*/, ""); stype=$0 }
+    /^[[:space:]]+Current Usage:/ { sub(/^[[:space:]]+Current Usage:[[:space:]]*/, ""); usage=$0 }
+    /^[[:space:]]+ID:/ { sub(/^[[:space:]]+ID:[[:space:]]*/, ""); sid=$0 }
+    /^[[:space:]]+Bus Address:/ { sub(/^[[:space:]]+Bus Address:[[:space:]]*/, ""); bus=$0 }
+    END {
+      if (in_rec) {
+        printf "[OS-AUDIT] smbios.type9: desig=%s usage=%s id=%s bus=%s type=%s\n", desig, usage, sid, bus, stype
+      }
+    }
+  '
+else
+  echo "[OS-AUDIT] smbios.type17: dmidecode missing"
+fi
+
+if [ -r /sys/firmware/acpi/tables/MCFG ]; then
+  MCFG_LEN="$(wc -c < /sys/firmware/acpi/tables/MCFG)"
+  MCFG_OEM="$(dd if=/sys/firmware/acpi/tables/MCFG bs=1 skip=10 count=6 2>/dev/null | tr -cd 'A-Za-z0-9_-')"
+  MCFG_BASE="$(od -An -tx8 -j44 -N8 /sys/firmware/acpi/tables/MCFG 2>/dev/null | tr -d ' \n')"
+  echo "[OS-AUDIT] acpi.mcfg: present=1 len=${MCFG_LEN} oem=${MCFG_OEM} ecam_base=0x${MCFG_BASE}"
+else
+  echo "[OS-AUDIT] acpi.mcfg: present=0"
+fi
+
+if [ -r /sys/firmware/acpi/tables/CEDT ]; then
+  CEDT_LEN="$(wc -c < /sys/firmware/acpi/tables/CEDT)"
+  CEDT_OEM="$(dd if=/sys/firmware/acpi/tables/CEDT bs=1 skip=10 count=6 2>/dev/null | tr -cd 'A-Za-z0-9_-')"
+  echo "[OS-AUDIT] acpi.cedt: present=1 len=${CEDT_LEN} oem=${CEDT_OEM}"
+else
+  echo "[OS-AUDIT] acpi.cedt: present=0"
+fi
+
+SFIPCIE_FOUND=0
+SFIPERIP_FOUND=0
+for tbl in /sys/firmware/acpi/tables/SSDT*; do
+  [ -r "$tbl" ] || continue
+  TBL_ID="$(dd if="$tbl" bs=1 skip=16 count=8 2>/dev/null | tr -cd 'A-Za-z0-9_-')"
+  if [ "$TBL_ID" = "SFIPCIE" ]; then
+    TBL_LEN="$(wc -c < "$tbl")"
+    TBL_OEM="$(dd if="$tbl" bs=1 skip=10 count=6 2>/dev/null | tr -cd 'A-Za-z0-9_-')"
+    echo "[OS-AUDIT] acpi.ssdt.sfipcie: present=1 table=$(basename "$tbl") len=${TBL_LEN} oem=${TBL_OEM}"
+    SFIPCIE_FOUND=1
+  elif [ "$TBL_ID" = "SFIPERIP" ]; then
+    TBL_LEN="$(wc -c < "$tbl")"
+    TBL_OEM="$(dd if="$tbl" bs=1 skip=10 count=6 2>/dev/null | tr -cd 'A-Za-z0-9_-')"
+    echo "[OS-AUDIT] acpi.ssdt.sfiperip: present=1 table=$(basename "$tbl") len=${TBL_LEN} oem=${TBL_OEM}"
+    SFIPERIP_FOUND=1
+  fi
+done
+if [ "$SFIPCIE_FOUND" -eq 0 ]; then
+  echo "[OS-AUDIT] acpi.ssdt.sfipcie: present=0"
+fi
+if [ "$SFIPERIP_FOUND" -eq 0 ]; then
+  echo "[OS-AUDIT] acpi.ssdt.sfiperip: present=0"
+fi
+
+OSFI_FOUND=0
+PERIPH_COUNT=0
+GPIO_FOUND=0
+VEXT_FOUND=0
+for dev in /sys/bus/acpi/devices/PRP0001:*; do
+  [ -d "$dev" ] || continue
+  APATH="$(cat "$dev/path" 2>/dev/null || echo '-')"
+  ASTAT="$(cat "$dev/status" 2>/dev/null || echo '-')"
+  AMOD="$(cat "$dev/modalias" 2>/dev/null || echo '-')"
+  if [ "$APATH" = '\_SB_.OSFI' ]; then
+    echo "[OS-AUDIT] acpi.osfi: present=1 path=${APATH} status=${ASTAT}"
+    OSFI_FOUND=1
+  elif [ "$APATH" = '\_SB_.GP00' ]; then
+    echo "[OS-AUDIT] acpi.gpio: present=1 path=${APATH} status=${ASTAT} modalias=${AMOD}"
+    GPIO_FOUND=1
+  elif [ "$APATH" = '\_SB_.VEXT' ]; then
+    echo "[OS-AUDIT] acpi.vext: present=1 path=${APATH} status=${ASTAT} modalias=${AMOD}"
+    VEXT_FOUND=1
+  else
+    case "$APATH" in
+      '\_SB_.BP'*)
+        PERIPH_COUNT=$((PERIPH_COUNT + 1))
+        echo "[OS-AUDIT] acpi.periph: path=${APATH} status=${ASTAT} modalias=${AMOD}"
+        ;;
+    esac
+  fi
+done
+if [ "$OSFI_FOUND" -eq 0 ]; then
+  echo "[OS-AUDIT] acpi.osfi: present=0"
+fi
+echo "[OS-AUDIT] acpi.periph.summary: periphs=${PERIPH_COUNT} gpio=${GPIO_FOUND} vext=${VEXT_FOUND}"
+
+ACPI_ERRS="$(dmesg 2>/dev/null | grep -c -E 'ACPI Error|AE_ALREADY_EXISTS|AE_NOT_FOUND' || true)"
+echo "[OS-AUDIT] acpi.errors=${ACPI_ERRS}"
+
+dmesg 2>/dev/null | grep -i -E "MMCONFIG|ECAM|MCFG" | head -n 6 | while IFS= read -r line; do
+  echo "[OS-AUDIT] dmesg.pci: ${line}"
+done
+
+if command -v lspci >/dev/null 2>&1; then
+  echo "[OS-AUDIT] --- PCIe Root Ports (lspci) ---"
+  lspci -nn | while IFS= read -r line; do
+    echo "[OS-AUDIT] pci.dev: ${line}"
+  done
+  for bdf in $(lspci -D -nn | awk '/\[0604\]/ {print $1}'); do
+    LNK="$(lspci -vv -s "${bdf}" 2>/dev/null | awk '/LnkCap:/ {gsub(/^[[:space:]]+/, ""); print; exit}')"
+    SLT="$(lspci -vv -s "${bdf}" 2>/dev/null | awk '/SltCtl:/ {gsub(/^[[:space:]]+/, ""); print; exit}')"
+    echo "[OS-AUDIT] pcie.port: bdf=${bdf} | ${LNK} | ${SLT}"
+  done
+else
+  echo "[OS-AUDIT] pci: lspci missing"
+fi
+
+echo "[OS-AUDIT] COMPLETE"
+echo "=================================================================="

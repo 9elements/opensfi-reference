@@ -1,0 +1,26 @@
+## @file
+#  openSFI VAL Library for QEMU ARM64 SBSA (Co-Processor / Pre-AP Profile).
+#
+#  Copyright 2026 Google LLC
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001c
+  BASE_NAME                      = OpenSfiValLibQemuSbsa
+  FILE_GUID                      = 9D2E5E24-8F2E-4D17-A2A4-5F3B7C0C1002
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 0.5
+  LIBRARY_CLASS                  = OpenSfiValLib
+  CONSTRUCTOR                    = OpenSfiValQemuSbsaConstructor
+
+[Sources]
+  ../../Core/vals/qemu_sbsa/QemuSbsaVal.c
+  ValInitSbsa.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  OpenSfiPkg/OpenSfiPkg.dec
+
+[LibraryClasses]
+  OpenSfiCoreLib

@@ -1,0 +1,118 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+schema_version: "upci.v2"
+
+platform:
+  name: "arm-rdv3-opensfi-baseline"
+  revision: 1
+  vendor: "Arm"
+  chassis: "Neoverse-V3-RD-V3"
+  description: "Arm RD-V3 FVP openSFI baseline: IO Macros 0-2 active, IO Macro 3 gated off by SCP"
+
+sockets:
+  - socket_id: 0
+    memory_policy:
+      channel_mask: 0xFF
+      max_speed_mtps: 6400
+      ecc_required: true
+      interleave_enabled: true
+    io_complexes:
+      - complex_id: 0
+        die_id: 0
+        total_lanes: 8
+        ports:
+          - port_index: 0
+            name: "IO0_PCIE_X8"
+            enabled: true
+            bifurcation: "x8"
+            max_link_speed: 5
+            physical_slot_number: 1
+            slot_metadata:
+              designation: "OPENSFI_RDV3_IO0_X8"
+              form_factor: "cem_x8"
+              physical_location: "front"
+      - complex_id: 1
+        die_id: 0
+        total_lanes: 8
+        ports:
+          - port_index: 0
+            name: "IO1_PCIE_X8"
+            enabled: true
+            bifurcation: "x8"
+            max_link_speed: 5
+            physical_slot_number: 2
+            slot_metadata:
+              designation: "OPENSFI_RDV3_IO1_X8"
+              form_factor: "cem_x8"
+              physical_location: "front"
+      - complex_id: 2
+        die_id: 0
+        total_lanes: 8
+        ports:
+          - port_index: 0
+            name: "IO2_PCIE_X8"
+            enabled: true
+            bifurcation: "x8"
+            max_link_speed: 5
+            physical_slot_number: 3
+            slot_metadata:
+              designation: "OPENSFI_RDV3_IO2_X8"
+              form_factor: "cem_x8"
+              physical_location: "rear"
+      - complex_id: 3
+        die_id: 0
+        total_lanes: 8
+        ports:
+          - port_index: 0
+            name: "IO3_PCIE_X8"
+            enabled: false
+            bifurcation: "x8"
+            max_link_speed: 5
+            physical_slot_number: 4
+            slot_metadata:
+              designation: "OPENSFI_RDV3_IO3_X8"
+              form_factor: "cem_x8"
+              physical_location: "rear"
+    gpios:
+      - group_name: "RDV3_BOARD_CTRL"
+        pins:
+          - pin_number: 4
+            name: "IO3_RISER_PRSNT_N"
+            direction: "in"
+            active_level: 0
+            interrupt: "edge_falling"
+          - pin_number: 12
+            name: "SCP_THERM_ALERT_N"
+            direction: "in"
+            active_level: 0
+            interrupt: "level_low"
+    board_peripherals:
+      - type: "i2c_device"
+        label: "SYS_FRU_EEPROM"
+        instance_uid: 0
+        bus_index: 0
+        bus_address: 0x50
+        clock_freq_hz: 400000
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-fru-eeprom"
+      - type: "i2c_device"
+        label: "IO_RISER_EEPROM"
+        instance_uid: 1
+        bus_index: 0
+        bus_address: 0x51
+        clock_freq_hz: 400000
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-fru-eeprom"
+      - type: "uart"
+        label: "RDV3_PL011_UART0"
+        instance_uid: 0
+        bus_index: 0
+        clock_freq_hz: 115200
+        acpi_hid: "PRP0001"
+        compatible: "ocp,opensfi-board-uart"
+
+vendor_extensions:
+  arm_rdv3:
+    cmn_cyprus_profile: "rdv3_io0_to_io2"
+    io_macro_mask: 7

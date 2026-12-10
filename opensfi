@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PYTHON="${ROOT}/upcic/.venv/bin/python"
+if [[ ! -x "${PYTHON}" ]]; then
+  PYTHON="python3"
+fi
+exec "${PYTHON}" "${ROOT}/harness/opensfi_cli.py" "$@"

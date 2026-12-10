@@ -1,0 +1,4226 @@
+diff --git a/product/neoverse-rd/module/pcie_setup/src/mod_pcie_setup.c b/product/neoverse-rd/module/pcie_setup/src/mod_pcie_setup.c
+index 92e624d..477483d 100644
+--- a/product/neoverse-rd/module/pcie_setup/src/mod_pcie_setup.c
++++ b/product/neoverse-rd/module/pcie_setup/src/mod_pcie_setup.c
+@@ -79,6 +79,26 @@ struct mod_pcie_setup_context {
+ 
+ struct mod_pcie_setup_context pcie_setup_context;
+ 
++__attribute__((weak)) void opensfi_scp_evaluate_policy(
++    struct mod_pcie_setup_config **configs,
++    size_t block_count)
++{
++    (void)configs;
++    (void)block_count;
++}
++
++__attribute__((weak)) void opensfi_scp_record_io_macro(
++    unsigned int elem,
++    const struct mod_pcie_setup_block_mmap *block_mmap)
++{
++    (void)elem;
++    (void)block_mmap;
++}
++
++__attribute__((weak)) void opensfi_scp_publish_transfer_list(void)
++{
++}
++
+ static int pcie_setup_send_initialised_notification(void)
+ {
+     struct fwk_event notification_event = { 0 };
+@@ -416,10 +436,25 @@ static int configure_pcie_endpoint(
+     size_t mmiol_size;
+     size_t mmioh_size;
+     uint8_t index;
++    bool has_valid_ep = false;
+     int status;
+ 
+     res_info = &pcie_setup_context.resource_info;
+ 
++    for (index = 0; index < res_info->ep_count; index++) {
++        if (config->ep_config[index].valid) {
++            has_valid_ep = true;
++            break;
++        }
++    }
++    if (!has_valid_ep) {
++        FWK_LOG_INFO(
++            MOD_NAME
++            "IO Macro %u disabled by openSFI policy; skipping CMN/NCI/SDS map",
++            (unsigned int)config->block_id);
++        return FWK_SUCCESS;
++    }
++
+     ecam_start = res_info->mmap.ecam.start;
+     mmiol_start = res_info->mmap.mmiol.start;
+     mmioh_start = res_info->mmap.mmioh.start;
+@@ -494,6 +529,11 @@ static int configure_pcie_ecam_mmio_space(
+     unsigned int chip_id;
+     int status = FWK_SUCCESS;
+ 
++    if (element == 0U) {
++        opensfi_scp_evaluate_policy(
++            pcie_setup_context.config, pcie_setup_context.block_count);
++    }
++
+     FWK_LOG_INFO(MOD_NAME "Configuring PCIe: %d", element);
+     block_mmap = fwk_mm_calloc(pcie_setup_context.block_config_size, 1);
+     if (block_mmap == NULL) {
+@@ -503,6 +543,9 @@ static int configure_pcie_ecam_mmio_space(
+     block_mmap->id =
+         config->block_id + (chip_id * pcie_setup_context.block_count);
+     status = configure_pcie_endpoint(config, block_mmap);
++    if (status == FWK_SUCCESS) {
++        opensfi_scp_record_io_macro(element, block_mmap);
++    }
+     fwk_mm_free(block_mmap);
+ 
+     if (status != FWK_SUCCESS) {
+@@ -511,6 +554,7 @@ static int configure_pcie_ecam_mmio_space(
+     }
+ 
+     if (element == (pcie_setup_context.block_count - 1)) {
++        opensfi_scp_publish_transfer_list();
+         status = pcie_setup_send_initialised_notification();
+     }
+ 
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/CMakeLists.txt b/product/neoverse-rd/rdv3/scp_ramfw/CMakeLists.txt
+index 0f7fcd5..a24ced3 100644
+--- a/product/neoverse-rd/rdv3/scp_ramfw/CMakeLists.txt
++++ b/product/neoverse-rd/rdv3/scp_ramfw/CMakeLists.txt
+@@ -38,11 +38,17 @@ target_include_directories(
+     rdv3-bl2
+     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+-           "${CMAKE_CURRENT_SOURCE_DIR}/../../common/include")
++           "${CMAKE_CURRENT_SOURCE_DIR}/../../common/include"
++           "${CMAKE_CURRENT_SOURCE_DIR}/opensfi"
++           "${CMAKE_CURRENT_SOURCE_DIR}/opensfi/include")
+ 
+ target_sources(
+     rdv3-bl2
+     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/config_system_power.c"
++            "${CMAKE_CURRENT_SOURCE_DIR}/opensfi_scp.c"
++            "${CMAKE_CURRENT_SOURCE_DIR}/opensfi/src/SfiCrypto.c"
++            "${CMAKE_CURRENT_SOURCE_DIR}/opensfi/src/TransferList.c"
++            "${CMAKE_CURRENT_SOURCE_DIR}/opensfi/src/UpciWire.c"
+             "${CMAKE_CURRENT_SOURCE_DIR}/config_armv7m_mpu.c"
+             "${CMAKE_CURRENT_SOURCE_DIR}/config_system_pik.c"
+             "${CMAKE_CURRENT_SOURCE_DIR}/config_atu.c"
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/include/scp_css_mmap.h b/product/neoverse-rd/rdv3/scp_ramfw/include/scp_css_mmap.h
+index cdafc67..d891373 100644
+--- a/product/neoverse-rd/rdv3/scp_ramfw/include/scp_css_mmap.h
++++ b/product/neoverse-rd/rdv3/scp_ramfw/include/scp_css_mmap.h
+@@ -111,6 +111,15 @@
+ 	(SCP_ATW0_SHARED_SRAM_REALM_BASE + \
+ 	 SCP_ATW0_SHARED_SRAM_REALM_SIZE)
+ 
++/* openSFI Policy & Firmware Handoff v2 Transfer List window in AP Shared SRAM */
++#define SCP_ATW0_OPENSFI_DRAM_BASE (SCP_ATW0_AP_PERIPHERAL_SRAM_BASE + 0x30000UL)
++#define SCP_ATW0_OPENSFI_DRAM_SIZE (64 * FWK_KIB)
++#define AP_OPENSFI_DRAM_PHYS_BASE  (0x00030000ULL)
++#define OPENSFI_SCP_POLICY_OFFSET  (0x0000U)
++#define OPENSFI_SCP_POLICY_MAX_LEN (0x4000U)
++#define OPENSFI_SCP_TL_OFFSET      (0x4000U)
++#define OPENSFI_SCP_TL_CAPACITY    (0xC000U)
++
+ /*
+  * Offsets within SCP's Address Translation Window1
+  *          __________________________  0xE0000000
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi_scp.c b/product/neoverse-rd/rdv3/scp_ramfw/opensfi_scp.c
+new file mode 100644
+index 0000000..a9de458
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi_scp.c
+@@ -0,0 +1,438 @@
++/*
++ * Arm SCP/MCP Software - openSFI Cortex-M7 Pre-AP Policy & Transfer List Engine
++ *
++ * Verifies signed UPCI v0.2 policy staged in Non-Secure DRAM via ATU using
++ * freestanding libopensfi (Ed25519 + CRC32 + anti-rollback), drives
++ * mod_pcie_setup IO Macro enablement before CMN-Cyprus / IO Block mapping, and
++ * emits a canonical Firmware Handoff v2 Transfer List (0x4A0FB10B) for AP UEFI.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#include "opensfi_scp.h"
++#include "scp_css_mmap.h"
++
++#include <opensfi/OpenSfi.h>
++#include <opensfi/OpenSfiCrypto.h>
++#include <opensfi/OpenSfiDemoPubKey.h>
++#include "UpciStaticBlob_arm_rdv3_opensfi_baseline.h"
++
++#include <fwk_log.h>
++
++#include <fmw_cmsis.h>
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++#define OPENSFI_SCP_TAG "[openSFI-SCP] "
++#define OPENSFI_SCP_MAX_IO_MACROS 4U
++#define OPENSFI_SCP_MAX_RAW_BLOB  4096U
++#define OPENSFI_SCP_MIN_ROLLBACK  1U
++
++struct opensfi_scp_io_record {
++    bool mapped;
++    uint8_t bus_start;
++    uint8_t bus_end;
++    uint64_t ecam_start;
++    uint64_t ecam_size;
++    uint64_t mmiol_start;
++    uint64_t mmiol_size;
++    uint64_t mmioh_start;
++    uint64_t mmioh_size;
++};
++
++static uint8_t m_raw_blob[OPENSFI_SCP_MAX_RAW_BLOB];
++static const uint8_t *m_active_wire = gUpciStaticBlob_arm_rdv3_opensfi_baseline;
++static size_t m_active_wire_size = sizeof(gUpciStaticBlob_arm_rdv3_opensfi_baseline);
++static uint32_t m_policy_source = XFERLIST_UPCI_SOURCE_STATIC_FALLBACK;
++static uint32_t m_rollback_ver = 0U;
++static uint32_t m_verified_key_id = 0U;
++static uint32_t m_reject_reason = UPCI_REJECT_NONE;
++static bool m_auth_ok = false;
++static bool m_evaluated = false;
++static bool m_io_enabled[OPENSFI_SCP_MAX_IO_MACROS] = { true, true, true, false };
++static struct opensfi_scp_io_record m_io_records[OPENSFI_SCP_MAX_IO_MACROS];
++
++static size_t read_staged_policy_via_atu(uint8_t *dst, size_t max_len)
++{
++    const volatile uint8_t *src =
++        (const volatile uint8_t *)(uintptr_t)(SCP_ATW0_OPENSFI_DRAM_BASE +
++                                              OPENSFI_SCP_POLICY_OFFSET);
++    uint32_t magic = 0U;
++    uint32_t total_len = 0U;
++    size_t i;
++
++    for (i = 0U; i < sizeof(UPCI_SIGNED_HEADER); i++) {
++        dst[i] = src[i];
++    }
++
++    memcpy(&magic, dst, sizeof(magic));
++    if (magic == UPCI_SIGNED_MAGIC) {
++        const UPCI_SIGNED_HEADER *sh = (const UPCI_SIGNED_HEADER *)dst;
++        total_len = (uint32_t)sizeof(UPCI_SIGNED_HEADER) + sh->PayloadLength;
++    } else if (magic == UPCI_WIRE_MAGIC) {
++        const UPCI_WIRE_HEADER *wh = (const UPCI_WIRE_HEADER *)dst;
++        total_len = wh->TotalLength;
++    } else {
++        return 0U;
++    }
++
++    if (total_len < sizeof(UPCI_WIRE_HEADER) || total_len > max_len) {
++        return 0U;
++    }
++
++    for (i = sizeof(UPCI_SIGNED_HEADER); i < total_len; i++) {
++        dst[i] = src[i];
++    }
++    return (size_t)total_len;
++}
++
++void opensfi_scp_evaluate_policy(
++    struct mod_pcie_setup_config **configs,
++    size_t block_count)
++{
++    size_t raw_len;
++    UPCI_VERIFY_POLICY vpol;
++    SFIStatus st;
++    UPCI_WIRE_ITERATOR iter;
++    uint16_t tag_id = 0U;
++    const void *payload = NULL;
++    uint32_t payload_len = 0U;
++    size_t i;
++    uint32_t mask = 0U;
++    char board_name[32];
++
++    if (m_evaluated) {
++        return;
++    }
++    m_evaluated = true;
++    memset(m_io_records, 0, sizeof(m_io_records));
++    memcpy(board_name, "arm-rdv3-opensfi-baseline", 26U);
++
++    FWK_LOG_INFO(
++        OPENSFI_SCP_TAG
++        "LIB_INIT: Cortex-M7 freestanding libopensfi active (ATU 0x%08x -> AP 0x%08x)",
++        (unsigned int)SCP_ATW0_OPENSFI_DRAM_BASE,
++        (unsigned int)AP_OPENSFI_DRAM_PHYS_BASE);
++
++    raw_len = read_staged_policy_via_atu(m_raw_blob, sizeof(m_raw_blob));
++    m_active_wire = gUpciStaticBlob_arm_rdv3_opensfi_baseline;
++    m_active_wire_size = sizeof(gUpciStaticBlob_arm_rdv3_opensfi_baseline);
++    m_policy_source = XFERLIST_UPCI_SOURCE_STATIC_FALLBACK;
++    m_auth_ok = false;
++    m_rollback_ver = 0U;
++    m_verified_key_id = 0U;
++    m_reject_reason = UPCI_REJECT_NONE;
++
++    if (raw_len > 0U) {
++        memset(&vpol, 0, sizeof(vpol));
++        vpol.Ed25519PubKey = gOpenSfiDemoEd25519PubKey;
++        vpol.MinRollbackVersion = OPENSFI_SCP_MIN_ROLLBACK;
++        vpol.RequireSignature = true;
++        vpol.RejectReasonOut = &m_reject_reason;
++        vpol.VerifiedKeyIDOut = &m_verified_key_id;
++
++        st = UpciWireUnwrapAndValidate(
++            m_raw_blob,
++            raw_len,
++            &vpol,
++            &m_active_wire,
++            &m_active_wire_size,
++            &m_auth_ok,
++            &m_rollback_ver);
++        if (st == SFI_SUCCESS && m_auth_ok) {
++            m_policy_source = XFERLIST_UPCI_SOURCE_DYNAMIC_WIRE;
++            FWK_LOG_INFO(
++                OPENSFI_SCP_TAG
++                "Ed25519=PASS key_id=%u rollback=%u wire=%u B -> DYNAMIC_WIRE",
++                (unsigned int)m_verified_key_id,
++                (unsigned int)m_rollback_ver,
++                (unsigned int)m_active_wire_size);
++        } else {
++            m_policy_source = XFERLIST_UPCI_SOURCE_DEGRADED_FALLBACK;
++            m_active_wire = gUpciStaticBlob_arm_rdv3_opensfi_baseline;
++            m_active_wire_size = sizeof(gUpciStaticBlob_arm_rdv3_opensfi_baseline);
++            m_auth_ok = false;
++            m_rollback_ver = 0U;
++            FWK_LOG_ERR(
++                OPENSFI_SCP_TAG
++                "Ed25519 REJECTED (reject=%u) -> DEGRADED_FALLBACK",
++                (unsigned int)m_reject_reason);
++        }
++    } else {
++        FWK_LOG_INFO(
++            OPENSFI_SCP_TAG
++            "No staged DRAM policy -> STATIC_FALLBACK");
++    }
++
++    for (i = 0U; i < OPENSFI_SCP_MAX_IO_MACROS; i++) {
++        m_io_enabled[i] = false;
++    }
++
++    if (UpciWireIterInit(m_active_wire, m_active_wire_size, &iter) == SFI_SUCCESS) {
++        while (UpciWireIterNext(&iter, &tag_id, &payload, &payload_len)) {
++            if (tag_id == UPCI_WIRE_TAG_PLATFORM_META &&
++                payload_len >= sizeof(UPCI_WIRE_PLATFORM_META)) {
++                const UPCI_WIRE_PLATFORM_META *meta =
++                    (const UPCI_WIRE_PLATFORM_META *)payload;
++                memcpy(board_name, meta->BoardName, sizeof(board_name) - 1U);
++                board_name[sizeof(board_name) - 1U] = '\0';
++            } else if (tag_id == UPCI_WIRE_TAG_PCIE_PORT &&
++                       payload_len >= sizeof(UPCI_WIRE_PCIE_PORT)) {
++                const UPCI_WIRE_PCIE_PORT *wp =
++                    (const UPCI_WIRE_PCIE_PORT *)payload;
++                if (wp->ControllerID < OPENSFI_SCP_MAX_IO_MACROS) {
++                    m_io_enabled[wp->ControllerID] =
++                        ((wp->Flags & UPCI_PORT_FLAG_ENABLED) != 0U);
++                }
++            }
++        }
++    }
++
++    for (i = 0U; i < block_count && i < OPENSFI_SCP_MAX_IO_MACROS; i++) {
++        if (configs[i] != NULL && configs[i]->ep_config != NULL) {
++            configs[i]->ep_config[4].valid = m_io_enabled[i];
++        }
++        if (m_io_enabled[i]) {
++            mask |= (1U << i);
++        }
++    }
++
++    FWK_LOG_INFO(
++        OPENSFI_SCP_TAG
++        "Policy board=%s IO Macro mask=0x%x (IO0=%u IO1=%u IO2=%u IO3=%u)",
++        board_name,
++        (unsigned int)mask,
++        m_io_enabled[0] ? 1U : 0U,
++        m_io_enabled[1] ? 1U : 0U,
++        m_io_enabled[2] ? 1U : 0U,
++        m_io_enabled[3] ? 1U : 0U);
++}
++
++void opensfi_scp_record_io_macro(
++    unsigned int elem,
++    const struct mod_pcie_setup_block_mmap *block_mmap)
++{
++    if (elem >= OPENSFI_SCP_MAX_IO_MACROS || block_mmap == NULL) {
++        return;
++    }
++    if (block_mmap->ep_count == 0U || block_mmap->ep[0].ecam.size == 0U) {
++        m_io_records[elem].mapped = false;
++        return;
++    }
++
++    m_io_records[elem].mapped = true;
++    m_io_records[elem].bus_start = (uint8_t)block_mmap->ep[0].bus.start;
++    m_io_records[elem].bus_end =
++        (uint8_t)(block_mmap->ep[0].bus.start + block_mmap->ep[0].bus.size - 1U);
++    m_io_records[elem].ecam_start = block_mmap->ep[0].ecam.start;
++    m_io_records[elem].ecam_size = block_mmap->ep[0].ecam.size;
++    m_io_records[elem].mmiol_start = block_mmap->ep[0].mmiol.start;
++    m_io_records[elem].mmiol_size = block_mmap->ep[0].mmiol.size;
++    m_io_records[elem].mmioh_start = block_mmap->ep[0].mmioh.start;
++    m_io_records[elem].mmioh_size = block_mmap->ep[0].mmioh.size;
++}
++
++void opensfi_scp_publish_transfer_list(void)
++{
++    XFERLIST_HEADER *tl =
++        (XFERLIST_HEADER *)(uintptr_t)(SCP_ATW0_OPENSFI_DRAM_BASE +
++                                       OPENSFI_SCP_TL_OFFSET);
++    const UPCI_WIRE_HEADER *wh;
++    UPCI_WIRE_ITERATOR iter;
++    uint16_t tag_id = 0U;
++    const void *payload = NULL;
++    uint32_t payload_len = 0U;
++    XFERLIST_BOOT_MODE_DATA boot_mode;
++    XFERLIST_UPCI_PROVENANCE_DESC prov;
++    XFERLIST_PCIE_TOPOLOGY_HEADER pcie_hdr;
++    XFERLIST_PCIE_ROOT_PORT_DESC ports[OPENSFI_SCP_MAX_IO_MACROS];
++    XFERLIST_STAGE_TELEMETRY_DESC telem;
++    uint32_t port_count = 0U;
++    uint32_t periph_count = 0U;
++    uint32_t gpio_count = 0U;
++    uint32_t vext_bytes = 0U;
++    uint64_t total_ecam = 0U;
++    uint64_t total_mmio32 = 0U;
++    uint64_t total_mmio64 = 0U;
++    uint8_t max_bus = 0U;
++    uint32_t idx;
++
++    if (XferListInit(tl, OPENSFI_SCP_TL_CAPACITY) != SFI_SUCCESS) {
++        FWK_LOG_ERR(OPENSFI_SCP_TAG "XferListInit failed");
++        return;
++    }
++
++    boot_mode.BootMode = 0U;
++    XferListAppend(tl, XFERLIST_TAG_BOOT_MODE, &boot_mode, (uint32_t)sizeof(boot_mode));
++
++    memset(&prov, 0, sizeof(prov));
++    memset(ports, 0, sizeof(ports));
++    wh = (const UPCI_WIRE_HEADER *)m_active_wire;
++    prov.PolicySource = m_policy_source;
++    prov.SchemaVersion = wh->Version;
++    prov.WireCrc32 = wh->Crc32;
++    prov.WireLength = wh->TotalLength;
++    prov.TagCount = wh->TagCount;
++    prov.Flags = (m_rollback_ver & 0xFFU) |
++                 ((m_verified_key_id & 0xFFU) << XFERLIST_UPCI_KEY_ID_SHIFT) |
++                 ((OPENSFI_SCP_MIN_ROLLBACK & 0xFFU) << XFERLIST_UPCI_RB_FLOOR_SHIFT);
++    if (m_auth_ok) {
++        prov.Flags |= XFERLIST_UPCI_FLAG_AUTHENTICATED;
++    }
++    if (m_reject_reason == UPCI_REJECT_BAD_SIGNATURE) {
++        prov.Flags |= XFERLIST_UPCI_FLAG_BAD_SIG_REJECT;
++    } else if (m_reject_reason == UPCI_REJECT_ROLLBACK) {
++        prov.Flags |= XFERLIST_UPCI_FLAG_ROLLBACK_REJECT;
++    }
++    memcpy(prov.BoardName, "arm-rdv3-opensfi-baseline", 26U);
++
++    if (UpciWireIterInit(m_active_wire, m_active_wire_size, &iter) == SFI_SUCCESS) {
++        while (UpciWireIterNext(&iter, &tag_id, &payload, &payload_len)) {
++            if (tag_id == UPCI_WIRE_TAG_PLATFORM_META &&
++                payload_len >= sizeof(UPCI_WIRE_PLATFORM_META)) {
++                const UPCI_WIRE_PLATFORM_META *meta =
++                    (const UPCI_WIRE_PLATFORM_META *)payload;
++                memcpy(prov.BoardName, meta->BoardName, sizeof(prov.BoardName) - 1U);
++                prov.BoardName[sizeof(prov.BoardName) - 1U] = '\0';
++            } else if (tag_id == UPCI_WIRE_TAG_PCIE_PORT &&
++                       payload_len >= sizeof(UPCI_WIRE_PCIE_PORT) &&
++                       port_count < OPENSFI_SCP_MAX_IO_MACROS) {
++                const UPCI_WIRE_PCIE_PORT *wp =
++                    (const UPCI_WIRE_PCIE_PORT *)payload;
++                if (wp->ControllerID >= OPENSFI_SCP_MAX_IO_MACROS ||
++                    !m_io_records[wp->ControllerID].mapped) {
++                    continue;
++                }
++                ports[port_count].PortIndex = (uint16_t)port_count;
++                ports[port_count].SocketID = wp->SocketID;
++                ports[port_count].Segment = 0U;
++                ports[port_count].Bus = m_io_records[wp->ControllerID].bus_start;
++                ports[port_count].Device = 0U;
++                ports[port_count].Function = 0U;
++                ports[port_count].MaxSpeedGen = wp->MaxGen;
++                ports[port_count].MaxLinkWidth = wp->LaneWidth;
++                ports[port_count].CurrentSpeedGen = wp->MaxGen;
++                ports[port_count].CurrentLinkWidth = wp->LaneWidth;
++                ports[port_count].Flags =
++                    XFERLIST_PCIE_PORT_FLAG_ENABLED |
++                    XFERLIST_PCIE_PORT_FLAG_SLOT_IMPL;
++                ports[port_count].SlotPowerLimitMw = wp->SlotPowerLimitMw;
++                ports[port_count].PhysicalSlotNumber = wp->PhysicalSlotNumber;
++                memcpy(ports[port_count].SlotDesignation, "OPENSFI_RDV3_", 13U);
++                memcpy(
++                    ports[port_count].SlotDesignation + 13U,
++                    wp->PortName,
++                    sizeof(ports[port_count].SlotDesignation) - 14U);
++                ports[port_count].SlotDesignation[sizeof(ports[port_count].SlotDesignation) - 1U] =
++                    '\0';
++
++                total_ecam += m_io_records[wp->ControllerID].ecam_size;
++                total_mmio32 += m_io_records[wp->ControllerID].mmiol_size;
++                total_mmio64 += m_io_records[wp->ControllerID].mmioh_size;
++                if (m_io_records[wp->ControllerID].bus_end > max_bus) {
++                    max_bus = m_io_records[wp->ControllerID].bus_end;
++                }
++                port_count++;
++            } else if (tag_id == UPCI_WIRE_TAG_BOARD_PERIPHERAL &&
++                       payload_len >= sizeof(UPCI_WIRE_BOARD_PERIPHERAL)) {
++                const UPCI_WIRE_BOARD_PERIPHERAL *bp =
++                    (const UPCI_WIRE_BOARD_PERIPHERAL *)payload;
++                XFERLIST_BOARD_PERIPHERAL_DESC desc;
++                memset(&desc, 0, sizeof(desc));
++                desc.SocketID = bp->SocketID;
++                desc.PeripheralType = bp->PeripheralType;
++                desc.BusIndex = bp->BusIndex;
++                desc.BusAddress = bp->BusAddress;
++                desc.Flags = bp->Flags;
++                desc.InstanceUid = bp->InstanceUid;
++                desc.BaseAddress = bp->BaseAddress;
++                desc.AddressLength = bp->AddressLength;
++                desc.IrqGsi = bp->IrqGsi;
++                desc.ClockFreqHz = bp->ClockFreqHz;
++                memcpy(desc.AcpiHid, bp->AcpiHid, sizeof(desc.AcpiHid));
++                memcpy(desc.Compatible, bp->Compatible, sizeof(desc.Compatible));
++                memcpy(desc.Label, bp->Label, sizeof(desc.Label));
++                XferListAppend(
++                    tl, XFERLIST_TAG_BOARD_PERIPHERAL, &desc, (uint32_t)sizeof(desc));
++                periph_count++;
++            } else if (tag_id == UPCI_WIRE_TAG_GPIO_PIN &&
++                       payload_len >= sizeof(UPCI_WIRE_GPIO_PIN)) {
++                const UPCI_WIRE_GPIO_PIN *gp =
++                    (const UPCI_WIRE_GPIO_PIN *)payload;
++                XFERLIST_GPIO_PIN_DESC desc;
++                memset(&desc, 0, sizeof(desc));
++                desc.SocketID = gp->SocketID;
++                desc.Direction = gp->Direction;
++                desc.ActiveLevel = gp->ActiveLevel;
++                desc.InterruptMode = gp->InterruptMode;
++                desc.PinNumber = gp->PinNumber;
++                memcpy(desc.NetName, gp->NetName, sizeof(desc.NetName));
++                XferListAppend(
++                    tl, XFERLIST_TAG_GPIO_MAP, &desc, (uint32_t)sizeof(desc));
++                gpio_count++;
++            } else if (tag_id >= UPCI_WIRE_TAG_VENDOR_EXT_MIN &&
++                       tag_id <= UPCI_WIRE_TAG_VENDOR_EXT_MAX &&
++                       payload_len >= sizeof(UPCI_WIRE_VENDOR_EXT_HEADER)) {
++                prov.Flags |= XFERLIST_UPCI_FLAG_TIER1_HYBRID;
++                XferListAppend(tl, (uint32_t)tag_id, payload, payload_len);
++                vext_bytes += payload_len;
++            }
++        }
++    }
++
++    XferListAppend(tl, XFERLIST_TAG_UPCI_PROVENANCE, &prov, (uint32_t)sizeof(prov));
++
++    if (port_count > 0U) {
++        memset(&pcie_hdr, 0, sizeof(pcie_hdr));
++        pcie_hdr.Segment = 0U;
++        pcie_hdr.StartBus = 0U;
++        pcie_hdr.EndBus = max_bus;
++        pcie_hdr.PortCount = port_count;
++        pcie_hdr.EcamBase = m_io_records[0].ecam_start;
++        pcie_hdr.EcamSize = total_ecam;
++        pcie_hdr.Mmio32Base = m_io_records[0].mmiol_start;
++        pcie_hdr.Mmio32Size = total_mmio32;
++        pcie_hdr.Mmio64Base = m_io_records[0].mmioh_start;
++        pcie_hdr.Mmio64Size = total_mmio64;
++        XferListAppendSplit(
++            tl,
++            XFERLIST_TAG_PCIE_TOPOLOGY,
++            &pcie_hdr,
++            (uint32_t)sizeof(pcie_hdr),
++            ports,
++            port_count * (uint32_t)sizeof(XFERLIST_PCIE_ROOT_PORT_DESC));
++    }
++
++    for (idx = 0U; idx < 2U; idx++) {
++        memset(&telem, 0, sizeof(telem));
++        telem.StageID = (idx == 0U) ? SFI_STAGE_MEM_INIT : SFI_STAGE_SI_RECONFIG;
++        telem.Iteration = 1U;
++        telem.Status = SFI_SUCCESS;
++        telem.DurationUs = 100U;
++        telem.OutputFlags =
++            (m_policy_source == XFERLIST_UPCI_SOURCE_DYNAMIC_WIRE)
++                ? SFI_OUTPUT_FLAG_DYNAMIC_POLICY
++                : ((m_policy_source == XFERLIST_UPCI_SOURCE_DEGRADED_FALLBACK)
++                       ? SFI_OUTPUT_FLAG_DEGRADED_FALLBACK
++                       : SFI_OUTPUT_FLAG_STATIC_FALLBACK);
++        telem.TransferListUsedBytes = tl->UsedSize;
++        XferListAppend(
++            tl, XFERLIST_TAG_STAGE_TELEMETRY, &telem, (uint32_t)sizeof(telem));
++    }
++
++    XferListUpdateChecksum(tl);
++    __DSB();
++
++    FWK_LOG_INFO(
++        OPENSFI_SCP_TAG
++        "Published Transfer List v2 (sig=0x%08x used=%u B ports=%u periphs=%u gpios=%u vext=%u B) at AP 0x%08x",
++        (unsigned int)tl->Signature,
++        (unsigned int)tl->UsedSize,
++        (unsigned int)port_count,
++        (unsigned int)periph_count,
++        (unsigned int)gpio_count,
++        (unsigned int)vext_bytes,
++        (unsigned int)(AP_OPENSFI_DRAM_PHYS_BASE + OPENSFI_SCP_TL_OFFSET));
++}
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/UpciStaticBlob_arm_rdv3_opensfi_baseline.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/UpciStaticBlob_arm_rdv3_opensfi_baseline.h
+new file mode 100644
+index 0000000..54e5c79
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/UpciStaticBlob_arm_rdv3_opensfi_baseline.h
+@@ -0,0 +1,107 @@
++/** @file
++ *  Auto-generated UPCI v0.2 static fallback wire blob for 'arm-rdv3-opensfi-baseline'.
++ *  Generated by upcic v0.2 (1054 bytes, CRC32-verified).
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef UPCI_STATIC_BLOB_ARM_RDV3_OPENSFI_BASELINE_H_
++#define UPCI_STATIC_BLOB_ARM_RDV3_OPENSFI_BASELINE_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++static const uint8_t gUpciStaticBlob_arm_rdv3_opensfi_baseline[1054] = {
++  0x49U, 0x43U, 0x50U, 0x55U, 0x00U, 0x00U, 0x02U, 0x00U, 0x1EU, 0x04U, 0x00U, 0x00U,
++  0xB1U, 0xF2U, 0xE2U, 0x11U, 0x00U, 0x00U, 0x00U, 0x00U, 0x14U, 0x00U, 0x04U, 0x00U,
++  0x01U, 0x00U, 0x00U, 0x00U, 0x34U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U,
++  0x61U, 0x72U, 0x6DU, 0x2DU, 0x72U, 0x64U, 0x76U, 0x33U, 0x2DU, 0x6FU, 0x70U, 0x65U,
++  0x6EU, 0x73U, 0x66U, 0x69U, 0x2DU, 0x62U, 0x61U, 0x73U, 0x65U, 0x6CU, 0x69U, 0x6EU,
++  0x65U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x4EU, 0x65U, 0x6FU, 0x76U,
++  0x65U, 0x72U, 0x73U, 0x65U, 0x2DU, 0x56U, 0x33U, 0x2DU, 0x52U, 0x44U, 0x2DU, 0x00U,
++  0x03U, 0x00U, 0x00U, 0x00U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U, 0xFFU, 0x00U, 0x19U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x02U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x08U, 0x06U, 0x05U, 0x01U, 0x00U, 0x01U, 0x00U, 0xF8U, 0x24U, 0x01U, 0x00U,
++  0x49U, 0x4FU, 0x30U, 0x5FU, 0x50U, 0x43U, 0x49U, 0x45U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x07U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x4FU, 0x50U, 0x45U, 0x4EU, 0x53U, 0x46U, 0x49U, 0x5FU,
++  0x52U, 0x44U, 0x56U, 0x33U, 0x5FU, 0x49U, 0x4FU, 0x30U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x08U, 0x00U, 0x00U, 0x00U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x01U, 0x07U, 0x04U, 0x64U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U, 0x00U,
++  0x02U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U,
++  0x00U, 0x08U, 0x06U, 0x05U, 0x01U, 0x00U, 0x02U, 0x00U, 0xF8U, 0x24U, 0x01U, 0x00U,
++  0x49U, 0x4FU, 0x31U, 0x5FU, 0x50U, 0x43U, 0x49U, 0x45U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x07U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x01U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x4FU, 0x50U, 0x45U, 0x4EU, 0x53U, 0x46U, 0x49U, 0x5FU,
++  0x52U, 0x44U, 0x56U, 0x33U, 0x5FU, 0x49U, 0x4FU, 0x31U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x08U, 0x00U, 0x00U, 0x00U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U,
++  0x00U, 0x01U, 0x07U, 0x04U, 0x64U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U, 0x00U,
++  0x02U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x02U, 0x00U,
++  0x00U, 0x08U, 0x06U, 0x05U, 0x01U, 0x00U, 0x03U, 0x00U, 0xF8U, 0x24U, 0x01U, 0x00U,
++  0x49U, 0x4FU, 0x32U, 0x5FU, 0x50U, 0x43U, 0x49U, 0x45U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x07U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x02U, 0x00U, 0x01U,
++  0x01U, 0x00U, 0x00U, 0x00U, 0x4FU, 0x50U, 0x45U, 0x4EU, 0x53U, 0x46U, 0x49U, 0x5FU,
++  0x52U, 0x44U, 0x56U, 0x33U, 0x5FU, 0x49U, 0x4FU, 0x32U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x08U, 0x00U, 0x00U, 0x00U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U,
++  0x00U, 0x01U, 0x07U, 0x04U, 0x64U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U, 0x00U,
++  0x02U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
++  0x00U, 0x08U, 0x06U, 0x05U, 0x00U, 0x00U, 0x04U, 0x00U, 0xF8U, 0x24U, 0x01U, 0x00U,
++  0x49U, 0x4FU, 0x33U, 0x5FU, 0x50U, 0x43U, 0x49U, 0x45U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x07U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x01U,
++  0x01U, 0x00U, 0x00U, 0x00U, 0x4FU, 0x50U, 0x45U, 0x4EU, 0x53U, 0x46U, 0x49U, 0x5FU,
++  0x52U, 0x44U, 0x56U, 0x33U, 0x5FU, 0x49U, 0x4FU, 0x33U, 0x5FU, 0x58U, 0x38U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x08U, 0x00U, 0x00U, 0x00U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U,
++  0x00U, 0x01U, 0x07U, 0x04U, 0x64U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U, 0x00U,
++  0x04U, 0x00U, 0x00U, 0x00U, 0x20U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x02U,
++  0x04U, 0x00U, 0x00U, 0x00U, 0x49U, 0x4FU, 0x33U, 0x5FU, 0x52U, 0x49U, 0x53U, 0x45U,
++  0x52U, 0x5FU, 0x50U, 0x52U, 0x53U, 0x4EU, 0x54U, 0x5FU, 0x4EU, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x20U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x03U, 0x0CU, 0x00U, 0x00U, 0x00U, 0x53U, 0x43U, 0x50U, 0x5FU,
++  0x54U, 0x48U, 0x45U, 0x52U, 0x4DU, 0x5FU, 0x41U, 0x4CU, 0x45U, 0x52U, 0x54U, 0x5FU,
++  0x4EU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0AU, 0x00U, 0x00U, 0x00U,
++  0x60U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x50U, 0x01U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x80U, 0x1AU, 0x06U, 0x00U, 0x50U, 0x52U, 0x50U, 0x30U,
++  0x30U, 0x30U, 0x31U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x6FU, 0x63U, 0x70U, 0x2CU,
++  0x6FU, 0x70U, 0x65U, 0x6EU, 0x73U, 0x66U, 0x69U, 0x2DU, 0x66U, 0x72U, 0x75U, 0x2DU,
++  0x65U, 0x65U, 0x70U, 0x72U, 0x6FU, 0x6DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x53U, 0x59U, 0x53U, 0x5FU, 0x46U, 0x52U, 0x55U, 0x5FU,
++  0x45U, 0x45U, 0x50U, 0x52U, 0x4FU, 0x4DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x0AU, 0x00U, 0x00U, 0x00U, 0x60U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x03U, 0x00U, 0x51U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x80U, 0x1AU, 0x06U, 0x00U, 0x50U, 0x52U, 0x50U, 0x30U, 0x30U, 0x30U, 0x31U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x6FU, 0x63U, 0x70U, 0x2CU, 0x6FU, 0x70U, 0x65U, 0x6EU,
++  0x73U, 0x66U, 0x69U, 0x2DU, 0x66U, 0x72U, 0x75U, 0x2DU, 0x65U, 0x65U, 0x70U, 0x72U,
++  0x6FU, 0x6DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x49U, 0x4FU, 0x5FU, 0x52U, 0x49U, 0x53U, 0x45U, 0x52U, 0x5FU, 0x45U, 0x45U, 0x50U,
++  0x52U, 0x4FU, 0x4DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x0AU, 0x00U, 0x00U, 0x00U, 0x60U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U,
++  0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC2U, 0x01U, 0x00U,
++  0x50U, 0x52U, 0x50U, 0x30U, 0x30U, 0x30U, 0x31U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x6FU, 0x63U, 0x70U, 0x2CU, 0x6FU, 0x70U, 0x65U, 0x6EU, 0x73U, 0x66U, 0x69U, 0x2DU,
++  0x62U, 0x6FU, 0x61U, 0x72U, 0x64U, 0x2DU, 0x75U, 0x61U, 0x72U, 0x74U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x52U, 0x44U, 0x56U, 0x33U,
++  0x5FU, 0x50U, 0x4CU, 0x30U, 0x31U, 0x31U, 0x5FU, 0x55U, 0x41U, 0x52U, 0x54U, 0x30U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x20U, 0x00U, 0x00U,
++  0x42U, 0x00U, 0x00U, 0x00U, 0xB5U, 0x13U, 0x00U, 0x00U, 0x3AU, 0x00U, 0x00U, 0x00U,
++  0x7BU, 0x22U, 0x63U, 0x6DU, 0x6EU, 0x5FU, 0x63U, 0x79U, 0x70U, 0x72U, 0x75U, 0x73U,
++  0x5FU, 0x70U, 0x72U, 0x6FU, 0x66U, 0x69U, 0x6CU, 0x65U, 0x22U, 0x3AU, 0x22U, 0x72U,
++  0x64U, 0x76U, 0x33U, 0x5FU, 0x69U, 0x6FU, 0x30U, 0x5FU, 0x74U, 0x6FU, 0x5FU, 0x69U,
++  0x6FU, 0x32U, 0x22U, 0x2CU, 0x22U, 0x69U, 0x6FU, 0x5FU, 0x6DU, 0x61U, 0x63U, 0x72U,
++  0x6FU, 0x5FU, 0x6DU, 0x61U, 0x73U, 0x6BU, 0x22U, 0x3AU, 0x37U, 0x7DU,
++};
++
++#define UPCI_STATIC_BLOB_ARM_RDV3_OPENSFI_BASELINE_SIZE ((size_t)sizeof(gUpciStaticBlob_arm_rdv3_opensfi_baseline))
++
++#endif /* UPCI_STATIC_BLOB_ARM_RDV3_OPENSFI_BASELINE_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfi.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfi.h
+new file mode 100644
+index 0000000..f5c26ad
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfi.h
+@@ -0,0 +1,63 @@
++/** @file
++ *  openSFI FAS v0.5 Master C ABI Header.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_H_
++#define OPENSFI_H_
++
++#include <opensfi/OpenSfiStatus.h>
++#include <opensfi/OpenSfiStages.h>
++#include <opensfi/OpenSfiTransferList.h>
++#include <opensfi/OpenSfiUpciWire.h>
++#include <opensfi/OpenSfiEnvelope.h>
++
++#define OPENSFI_SPEC_VERSION_MAJOR 0U
++#define OPENSFI_SPEC_VERSION_MINOR 5U
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/**
++ * FAS v0.5 Section 8.1: Silicon Initialization Entry Point.
++ */
++SFIStatus
++InitializeSilicon (
++  void     *SFIInput,
++  void     *SFIOutput,
++  uint32_t InitStageID
++  );
++
++/**
++ * FAS v0.5 Section 8.2: Post-Silicon Initialization Operations Entry Point.
++ */
++SFIStatus
++ExecutePostSiliconInitOp (
++  void     *SFIInput,
++  void     *SFIOutput,
++  uint32_t PostInitOpsID
++  );
++
++/**
++ * FAS v0.5 Section 8.3: Host Firmware Main Entry Point (implemented by host FW).
++ */
++void
++HostFWMain (
++  void *SFIMemData
++  );
++
++/**
++ * FAS v0.5 Section 10.2: Retrieves the read-only Stage Sequence Manifest.
++ */
++const SFI_STAGE_MANIFEST *
++GetSiliconStageManifest (
++  void
++  );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* OPENSFI_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiCrypto.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiCrypto.h
+new file mode 100644
+index 0000000..1b32ae7
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiCrypto.h
+@@ -0,0 +1,78 @@
++/** @file
++ *  Freestanding SHA-512 & RFC 8032 Ed25519 Verification Primitives.
++ *
++ *  Zero-libc, zero-heap, strict C89 implementation intended for CAR/SRAM,
++ *  TF-A BL2, EDK2 PEI/DXE, coreboot, and U-Boot policy authentication when
++ *  a host crypto callback is not supplied.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_CRYPTO_H_
++#define OPENSFI_CRYPTO_H_
++
++#include <stddef.h>
++#include <stdint.h>
++#include <stdbool.h>
++
++#define OPENSFI_ED25519_PUBKEY_SIZE  32U
++#define OPENSFI_ED25519_SIG_SIZE     64U
++#define OPENSFI_SHA512_DIGEST_SIZE   64U
++
++typedef struct {
++  uint64_t State[8];
++  uint64_t TotalBytesLo;
++  uint64_t TotalBytesHi;
++  uint32_t BufUsed;
++  uint8_t  Buffer[128];
++} OPENSFI_SHA512_CTX;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++void
++OpenSfiSha512Init (
++  OPENSFI_SHA512_CTX *Ctx
++  );
++
++void
++OpenSfiSha512Update (
++  OPENSFI_SHA512_CTX *Ctx,
++  const uint8_t      *Data,
++  size_t             Length
++  );
++
++void
++OpenSfiSha512Final (
++  OPENSFI_SHA512_CTX *Ctx,
++  uint8_t            DigestOut[OPENSFI_SHA512_DIGEST_SIZE]
++  );
++
++/**
++ * Verifies an RFC 8032 Ed25519 signature over (Part1 || Part2).
++ * Two-part interface avoids heap allocation when verifying header + payload.
++ */
++bool
++OpenSfiEd25519VerifySplit (
++  const uint8_t PubKey[OPENSFI_ED25519_PUBKEY_SIZE],
++  const uint8_t Signature[OPENSFI_ED25519_SIG_SIZE],
++  const uint8_t *Part1,
++  size_t        Part1Len,
++  const uint8_t *Part2,
++  size_t        Part2Len
++  );
++
++bool
++OpenSfiEd25519Verify (
++  const uint8_t PubKey[OPENSFI_ED25519_PUBKEY_SIZE],
++  const uint8_t Signature[OPENSFI_ED25519_SIG_SIZE],
++  const uint8_t *Message,
++  size_t        MessageLen
++  );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* OPENSFI_CRYPTO_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiDemoPubKey.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiDemoPubKey.h
+new file mode 100644
+index 0000000..15f3c05
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiDemoPubKey.h
+@@ -0,0 +1,50 @@
++/** @file
++ *  Public Reference Ed25519 Keyring for QEMU Demo Policy Verification.
++ *
++ *  NON-PRODUCTION TEST KEYS ONLY: models an RO firmware keyring supporting
++ *  key rotation (KeyID 1 -> KeyID 2) and key revocation (KeyID 3 revoked),
++ *  corresponding to upcic/keys/opensfi_demo_ed25519*.pem.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_DEMO_PUBKEY_H_
++#define OPENSFI_DEMO_PUBKEY_H_
++
++#include <stdint.h>
++#include <opensfi/OpenSfiUpciWire.h>
++
++#define OPENSFI_DEMO_KEY_ID         1U
++#define OPENSFI_DEMO_KEY_ID_ROTATED 2U
++#define OPENSFI_DEMO_KEY_ID_REVOKED 3U
++
++static const uint8_t gOpenSfiDemoEd25519PubKey[32] = {
++  0x5aU, 0x21U, 0x9eU, 0xcaU, 0x31U, 0x5bU, 0x8dU, 0x73U,
++  0x22U, 0x8bU, 0x17U, 0x38U, 0x8fU, 0xb2U, 0xfbU, 0x4bU,
++  0x9cU, 0x66U, 0xb9U, 0x95U, 0x85U, 0xbdU, 0x3dU, 0x53U,
++  0x2cU, 0x74U, 0xfbU, 0x21U, 0x5aU, 0x6fU, 0x91U, 0x1bU
++};
++
++static const uint8_t gOpenSfiDemoEd25519PubKey2[32] = {
++  0x0fU, 0x5bU, 0x34U, 0x02U, 0x6fU, 0x27U, 0x58U, 0xf5U,
++  0xf1U, 0x7dU, 0x80U, 0x5cU, 0xb2U, 0x3dU, 0x4eU, 0xfeU,
++  0xf6U, 0x04U, 0x54U, 0xf3U, 0x6aU, 0xbbU, 0x57U, 0xc5U,
++  0x06U, 0x17U, 0x54U, 0x5fU, 0xd5U, 0x5cU, 0x3bU, 0x9aU
++};
++
++static const uint8_t gOpenSfiDemoEd25519PubKey3Revoked[32] = {
++  0xfbU, 0xc3U, 0x20U, 0xf1U, 0x3aU, 0x26U, 0x64U, 0x27U,
++  0x0fU, 0xb6U, 0xd5U, 0xe8U, 0x9bU, 0xd6U, 0x6bU, 0xbbU,
++  0xcaU, 0x53U, 0xb0U, 0x28U, 0x2dU, 0xd7U, 0x2fU, 0xc3U,
++  0xc3U, 0xecU, 0x0aU, 0x94U, 0xaaU, 0x95U, 0xe7U, 0x32U
++};
++
++static const UPCI_KEY_ENTRY gOpenSfiDemoKeyring[3] = {
++  { OPENSFI_DEMO_KEY_ID,         0U,                    gOpenSfiDemoEd25519PubKey },
++  { OPENSFI_DEMO_KEY_ID_ROTATED, 0U,                    gOpenSfiDemoEd25519PubKey2 },
++  { OPENSFI_DEMO_KEY_ID_REVOKED, UPCI_KEY_FLAG_REVOKED, gOpenSfiDemoEd25519PubKey3Revoked }
++};
++
++#define OPENSFI_DEMO_KEYRING_COUNT (sizeof(gOpenSfiDemoKeyring) / sizeof(gOpenSfiDemoKeyring[0]))
++
++#endif /* OPENSFI_DEMO_PUBKEY_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiEnvelope.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiEnvelope.h
+new file mode 100644
+index 0000000..66d6592
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiEnvelope.h
+@@ -0,0 +1,94 @@
++/** @file
++ *  Proposed openSFI v0.6 Extension: Normative Input/Output Envelopes.
++ *
++ *  Solves FAS v0.5 Chapter 11 / Appendix B vendor-header coupling and output
++ *  buffer bounds safety by placing a fixed, universal envelope around:
++ *    - Tier 0: Bounded opaque vendor payloads (vendor parameter block / MC blob)
++ *    - Tier 1: Hybrid UPCI Wire + vendor_extensions (0x2000-0x2FFF)
++ *    - Tier 2: Canonical UPCI Wire format
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_ENVELOPE_H_
++#define OPENSFI_ENVELOPE_H_
++
++#include <stdint.h>
++#include <opensfi/OpenSfiTransferList.h>
++
++#define SFI_ENVELOPE_VERSION_1              0x00010000U
++
++/* Graduated Convergence Payload Formats */
++#define SFI_PAYLOAD_FORMAT_NONE             0U
++#define SFI_PAYLOAD_FORMAT_VENDOR_OPAQUE    1U /* Tier 0: Raw vendor blob */
++#define SFI_PAYLOAD_FORMAT_UPCI_HYBRID      2U /* Tier 1: UPCI + Vendor Ext */
++#define SFI_PAYLOAD_FORMAT_UPCI_WIRE        3U /* Tier 2: Canonical UPCI */
++#define SFI_PAYLOAD_FORMAT_FDT              4U /* Pre-AP / Co-Proc DTB */
++
++/* Input Envelope Control Flags */
++#define SFI_INPUT_FLAG_NONE                 0U
++#define SFI_INPUT_FLAG_STRICT_POLICY        (1U << 0) /* Reject bad policy */
++#define SFI_INPUT_FLAG_ALLOW_FALLBACK       (1U << 1) /* Allow static fallback */
++#define SFI_INPUT_FLAG_WARM_RESET           (1U << 2)
++#define SFI_INPUT_FLAG_REQUIRE_SIGNED       (1U << 3) /* Reject unsigned UPCI */
++
++/* Output Envelope Status Flags */
++#define SFI_OUTPUT_FLAG_NONE                0U
++#define SFI_OUTPUT_FLAG_DYNAMIC_POLICY      (1U << 0)
++#define SFI_OUTPUT_FLAG_STATIC_FALLBACK     (1U << 1)
++#define SFI_OUTPUT_FLAG_DEGRADED_FALLBACK   (1U << 2)
++#define SFI_OUTPUT_FLAG_ZERO_SMC_ACTIVE     (1U << 3)
++#define SFI_OUTPUT_FLAG_HARDWARE_LOCKED     (1U << 4)
++#define SFI_OUTPUT_FLAG_RESET_PENDING       (1U << 5)
++
++/* PCI-SIG Vendor IDs */
++#define SFI_VENDOR_GENERIC                  0x0000U
++#define SFI_VENDOR_AMD                      0x1022U
++#define SFI_VENDOR_ARM                      0x13B5U
++#define SFI_VENDOR_QEMU_VIRT                0x1AF4U
++#define SFI_VENDOR_INTEL                    0x8086U
++
++#pragma pack(push, 1)
++
++/**
++ * Common Host-to-Silicon Input Envelope.
++ * Caller-allocated and caller-owned per FAS v0.5 Section 8.5.
++ */
++typedef struct {
++  uint32_t StructVersion;       /* SFI_ENVELOPE_VERSION_1 */
++  uint32_t TotalSize;           /* sizeof(SFI_INPUT_ENVELOPE) */
++  uint32_t OutputCapacity;      /* Capacity of caller-allocated SFIOutput */
++  uint32_t Flags;               /* SFI_INPUT_FLAG_* */
++  uint16_t VendorID;            /* SFI_VENDOR_* */
++  uint16_t PayloadFormat;       /* SFI_PAYLOAD_FORMAT_* */
++  uint32_t Iteration;           /* Convergence counter for OSIP.ARP */
++  uint64_t TempRamBase;         /* CAR / SRAM base (0 if DRAM active) */
++  uint64_t TempRamSize;         /* CAR / SRAM available bytes */
++  uint64_t WorkingMemBase;      /* Caller-allocated scratchpad base */
++  uint64_t WorkingMemSize;      /* Caller-allocated scratchpad size */
++  uint64_t PayloadAddr;         /* Physical/linear addr of input policy */
++  uint32_t PayloadSize;         /* Size of input policy payload */
++  uint32_t Reserved;
++  uint64_t RollbackStoreAddr;   /* Optional host UPCI_ROLLBACK_STORE ptr */
++} SFI_INPUT_ENVELOPE;
++
++/**
++ * Common Silicon-to-Host Output Envelope.
++ * Caller-allocated and caller-owned per FAS v0.5 Section 8.5.
++ */
++typedef struct {
++  uint32_t        StructVersion;       /* SFI_ENVELOPE_VERSION_1 */
++  uint32_t        TotalSize;           /* sizeof(SFI_OUTPUT_ENVELOPE) */
++  uint32_t        Flags;               /* SFI_OUTPUT_FLAG_* */
++  uint32_t        RecommendedStageID;  /* Next stage / reset hint */
++  uint64_t        RequiredWorkingMem;  /* Populated by LIB_INIT */
++  uint32_t        RecommendedTlSize;   /* Populated by LIB_INIT */
++  uint32_t        ExecutionProfile;    /* SFI_EXECUTION_PROFILE */
++  uint64_t        TransferListAddr;    /* Physical/linear addr of 0x4A0FB10B TL */
++  uint32_t        TransferListSize;    /* Allocated capacity of TL buffer */
++  uint32_t        Reserved;
++} SFI_OUTPUT_ENVELOPE;
++
++#pragma pack(pop)
++
++#endif /* OPENSFI_ENVELOPE_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiFdtAdapter.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiFdtAdapter.h
+new file mode 100644
+index 0000000..a644da8
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiFdtAdapter.h
+@@ -0,0 +1,53 @@
++/** @file
++ *  Freestanding FDT-to-Transfer-List Adapter (openSFI Co-Processor / Pre-AP).
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_FDT_ADAPTER_H_
++#define OPENSFI_FDT_ADAPTER_H_
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <opensfi/OpenSfiStatus.h>
++#include <opensfi/OpenSfiTransferList.h>
++
++#define OPENSFI_FDT_MAGIC 0xD00DFEEDU
++
++typedef struct {
++  uint32_t MemoryRegionCount;
++  uint64_t TotalMemoryBytes;
++  uint32_t CpuCount;
++  uint32_t SocketCount;
++  uint64_t GicDistributorBase;
++  uint64_t GicRedistributorBase;
++  uint64_t GicItsBase;
++  uint64_t PcieEcamBase;
++  uint64_t PcieEcamSize;
++  uint32_t PlatformVerMajor;
++  uint32_t PlatformVerMinor;
++} OPENSFI_FDT_SUMMARY;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++bool
++OpenSfiIsValidFdt (
++  const void *FdtBase,
++  uint32_t   MaxSize
++  );
++
++SFIStatus
++OpenSfiSynthesizeFromFdt (
++  const void          *FdtBase,
++  uint32_t            FdtSize,
++  XFERLIST_HEADER     *XferList,
++  OPENSFI_FDT_SUMMARY *SummaryOut
++  );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* OPENSFI_FDT_ADAPTER_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiSmbiosAcpi.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiSmbiosAcpi.h
+new file mode 100644
+index 0000000..c0106bf
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiSmbiosAcpi.h
+@@ -0,0 +1,300 @@
++/** @file
++ *  Freestanding Ready-to-Install SMBIOS Record & ACPI Table Builders.
++ *
++ *  Produces standards-compliant DMTF SMBIOS Type 17 records (tag 0x1004)
++ *  and ACPI MCFG tables (tag 0x0004) directly inside a Firmware Handoff v2
++ *  Transfer List with zero host-firmware protocol dependencies.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_SMBIOS_ACPI_H_
++#define OPENSFI_SMBIOS_ACPI_H_
++
++#include <stdint.h>
++#include <opensfi/OpenSfiStatus.h>
++#include <opensfi/OpenSfiTransferList.h>
++
++#pragma pack(push, 1)
++
++/* DMTF SMBIOS 3.x Record Header */
++typedef struct {
++  uint8_t  Type;
++  uint8_t  Length;
++  uint16_t Handle;
++} OPENSFI_SMBIOS_HEADER;
++
++/* DMTF SMBIOS Type 17 (Memory Device, Rev 3.2 formatted length = 0x54 / 84B) */
++typedef struct {
++  OPENSFI_SMBIOS_HEADER Header;
++  uint16_t PhysicalMemoryArrayHandle;
++  uint16_t MemoryErrorInfoHandle;
++  uint16_t TotalWidth;
++  uint16_t DataWidth;
++  uint16_t Size;
++  uint8_t  FormFactor;
++  uint8_t  DeviceSet;
++  uint8_t  DeviceLocator;
++  uint8_t  BankLocator;
++  uint8_t  MemoryType;
++  uint16_t TypeDetail;
++  uint16_t Speed;
++  uint8_t  Manufacturer;
++  uint8_t  SerialNumber;
++  uint8_t  AssetTag;
++  uint8_t  PartNumber;
++  uint8_t  Attributes;
++  uint32_t ExtendedSize;
++  uint16_t ConfiguredMemorySpeed;
++  uint16_t MinimumVoltage;
++  uint16_t MaximumVoltage;
++  uint16_t ConfiguredVoltage;
++} OPENSFI_SMBIOS_TYPE17_BODY;
++
++/* DMTF SMBIOS Type 9 (System Slots, Rev 2.6 formatted length = 0x11 / 17B) */
++typedef struct {
++  OPENSFI_SMBIOS_HEADER Header;
++  uint8_t  SlotDesignation;
++  uint8_t  SlotType;
++  uint8_t  SlotDataBusWidth;
++  uint8_t  CurrentUsage;
++  uint8_t  SlotLength;
++  uint16_t SlotID;
++  uint8_t  SlotCharacteristics1;
++  uint8_t  SlotCharacteristics2;
++  uint16_t SegmentGroupNum;
++  uint8_t  BusNum;
++  uint8_t  DevFuncNum;
++} OPENSFI_SMBIOS_TYPE9_BODY;
++
++/* Standard ACPI Table Header (36 bytes) */
++typedef struct {
++  uint32_t Signature;
++  uint32_t Length;
++  uint8_t  Revision;
++  uint8_t  Checksum;
++  uint8_t  OemId[6];
++  uint8_t  OemTableId[8];
++  uint32_t OemRevision;
++  uint32_t CreatorId;
++  uint32_t CreatorRevision;
++} OPENSFI_ACPI_HEADER;
++
++/* PCI Firmware Spec ACPI MCFG Allocation Entry (16 bytes) */
++typedef struct {
++  uint64_t BaseAddress;
++  uint16_t PciSegmentGroup;
++  uint8_t  StartBusNumber;
++  uint8_t  EndBusNumber;
++  uint32_t Reserved;
++} OPENSFI_ACPI_MCFG_ALLOC;
++
++/* Complete ACPI MCFG Table (Single Segment, 60 bytes) */
++typedef struct {
++  OPENSFI_ACPI_HEADER     Header;
++  uint64_t                Reserved;
++  OPENSFI_ACPI_MCFG_ALLOC Allocation;
++} OPENSFI_ACPI_MCFG_TABLE;
++
++/* CXL 3.0 Spec CEDT Host Bridge Structure (CHBS, Type 0, 32 bytes) */
++typedef struct {
++  uint8_t  Type;            /* 0 = CHBS */
++  uint8_t  Reserved;
++  uint16_t RecordLength;    /* 32 */
++  uint32_t Uid;             /* Matches ACPI Host Bridge _UID */
++  uint32_t CxlVersion;      /* 0 = CXL 1.1, 1 = CXL 2.0/3.0 */
++  uint32_t Reserved2;
++  uint64_t Base;            /* CHBCR / RCRB base address */
++  uint64_t Length;          /* Register block length (0x10000 for CXL 2.0+) */
++} OPENSFI_ACPI_CEDT_CHBS;
++
++/* Complete ACPI CEDT Table (Single CHBS, 68 bytes) */
++typedef struct {
++  OPENSFI_ACPI_HEADER    Header;
++  OPENSFI_ACPI_CEDT_CHBS Chbs;
++} OPENSFI_ACPI_CEDT_TABLE;
++
++/* ACPI 6.4 SRAT Header (48 bytes) & Subtable Structures */
++typedef struct {
++  OPENSFI_ACPI_HEADER Header;
++  uint32_t            Reserved1; /* Must be 1 per ACPI spec */
++  uint64_t            Reserved2;
++} OPENSFI_ACPI_SRAT_HEADER;
++
++typedef struct {
++  uint8_t  Type;               /* 0 = Local APIC Affinity */
++  uint8_t  Length;             /* 16 */
++  uint8_t  ProximityDomainLow;
++  uint8_t  ApicId;
++  uint32_t Flags;              /* Bit 0 = Enabled */
++  uint8_t  LocalSapicEid;
++  uint8_t  ProximityDomainHigh[3];
++  uint32_t ClockDomain;
++} OPENSFI_ACPI_SRAT_LAPIC;
++
++typedef struct {
++  uint8_t  Type;               /* 1 = Memory Affinity */
++  uint8_t  Length;             /* 40 */
++  uint32_t ProximityDomain;
++  uint16_t Reserved1;
++  uint32_t BaseAddressLow;
++  uint32_t BaseAddressHigh;
++  uint32_t LengthLow;
++  uint32_t LengthHigh;
++  uint32_t Reserved2;
++  uint32_t Flags;              /* Bit 0 = Enabled, Bit 1 = Hot Pluggable */
++  uint64_t Reserved3;
++} OPENSFI_ACPI_SRAT_MEM;
++
++typedef struct {
++  uint8_t  Type;               /* 2 = x2APIC Affinity */
++  uint8_t  Length;             /* 24 */
++  uint16_t Reserved1;
++  uint32_t ProximityDomain;
++  uint32_t X2ApicId;
++  uint32_t Flags;              /* Bit 0 = Enabled */
++  uint32_t ClockDomain;
++  uint32_t Reserved2;
++} OPENSFI_ACPI_SRAT_X2APIC;
++
++typedef struct {
++  uint8_t  Type;               /* 3 = GICC Affinity */
++  uint8_t  Length;             /* 18 */
++  uint32_t ProximityDomain;
++  uint32_t AcpiProcessorUid;
++  uint32_t Flags;              /* Bit 0 = Enabled */
++  uint32_t ClockDomain;
++} OPENSFI_ACPI_SRAT_GICC;
++
++#pragma pack(pop)
++
++/* Dynamic AML SSDT Generation Modes */
++#define OPENSFI_ACPI_SSDT_DEFINE_DEVICES  0U /* Emit Device(RPxx) under Scope(\_SB.<Root>) */
++#define OPENSFI_ACPI_SSDT_EXTEND_EXISTING 1U /* Attach _DSD onto existing Scope(\_SB.<Br>.<Dev>) */
++
++typedef struct {
++  XFERLIST_PCIE_ROOT_PORT_DESC Port;
++  char                         ScopePath[32]; /* Optional e.g. "\\_SB.PC01.RP31" (Mode 1) */
++} OPENSFI_ACPI_SLOT_ENTRY;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/**
++ * Appends a complete, ready-to-install DMTF SMBIOS Type 17 record (with
++ * double-NUL terminated string table) under XFERLIST_TAG_SMBIOS_RECORD.
++ */
++SFIStatus
++OpenSfiAppendSmbiosType17 (
++  XFERLIST_HEADER *Header,
++  uint16_t        Handle,
++  uint64_t        SizeBytes,
++  uint16_t        SpeedMtps,
++  const char      *DeviceLocator,
++  const char      *BankLocator,
++  const char      *Manufacturer,
++  const char      *PartNumber
++  );
++
++/**
++ * Synthesizes a DMTF SMBIOS Type 9 (System Slots) record in caller-provided
++ * storage from a semantic XFERLIST_PCIE_ROOT_PORT_DESC fragment (0x1007).
++ * Intended for Host FW (EDK2/coreboot/U-Boot) fragment-to-table synthesis.
++ */
++SFIStatus
++OpenSfiBuildSmbiosType9FromPort (
++  const XFERLIST_PCIE_ROOT_PORT_DESC *Port,
++  uint16_t                           Handle,
++  uint8_t                            *OutBuf,
++  uint32_t                           OutCap,
++  uint32_t                           *OutLen
++  );
++
++/**
++ * Appends a complete, checksummed ACPI MCFG table under
++ * XFERLIST_TAG_ACPI_TABLE_AGGREGATE (0x0004).
++ */
++SFIStatus
++OpenSfiAppendAcpiMcfg (
++  XFERLIST_HEADER *Header,
++  uint64_t        EcamBase,
++  uint16_t        Segment,
++  uint8_t         StartBus,
++  uint8_t         EndBus
++  );
++
++/**
++ * Appends a complete, checksummed CXL Early Discovery Table (CEDT) under
++ * XFERLIST_TAG_ACPI_TABLE_AGGREGATE (0x0004).
++ */
++SFIStatus
++OpenSfiAppendAcpiCedt (
++  XFERLIST_HEADER *Header,
++  uint32_t        HostBridgeUid,
++  uint32_t        CxlVersion,
++  uint64_t        ChbsBase,
++  uint64_t        ChbsLength
++  );
++
++/**
++ * Synthesizes a complete, checksummed ACPI 6.4 SRAT table directly from
++ * Transfer List v2 entries (0x1005 CPU_TOPOLOGY + 0x1008 NUMA_AFFINITY).
++ * Uses x2APIC/LAPIC affinity on x86_64 and GICC affinity on ARM64, and marks
++ * XFERLIST_NUMA_DOMAIN_CXL memory windows hot-pluggable.
++ */
++SFIStatus
++OpenSfiBuildAcpiSratFromTl (
++  const XFERLIST_HEADER *Header,
++  uint8_t               *OutBuf,
++  uint32_t              OutCap,
++  uint32_t              *OutLen
++  );
++
++/**
++ * Dynamically emits a spec-compliant, checksummed ACPI 6.4 AML SSDT table
++ * describing openSFI PCIe Root Ports and UPCI policy provenance.
++ *
++ *   - Mode OPENSFI_ACPI_SSDT_DEFINE_DEVICES: creates Device(RPxx) with _ADR,
++ *     _SUN, _STA, and _DSD inside Scope(DefaultRootScope, e.g. "\\_SB.PCI0").
++ *   - Mode OPENSFI_ACPI_SSDT_EXTEND_EXISTING: opens Scope(Entry.ScopePath) for
++ *     each port whose DSDT device already exists and attaches _DSD properties.
++ *
++ * When Prov != NULL, also emits Device(\_SB.OSFI) (_HID="PRP0001") carrying
++ * verified UPCI provenance properties in _DSD.
++ */
++SFIStatus
++OpenSfiBuildAcpiPcieSlotsSsdt (
++  const char                          *DefaultRootScope,
++  const OPENSFI_ACPI_SLOT_ENTRY       *Entries,
++  uint32_t                            EntryCount,
++  const XFERLIST_UPCI_PROVENANCE_DESC *Prov,
++  uint32_t                            Mode,
++  uint8_t                             *OutBuf,
++  uint32_t                            OutCap,
++  uint32_t                            *OutLen
++  );
++
++/**
++ * Dynamically emits a spec-compliant, checksummed ACPI 6.4 AML SSDT table
++ * ('SFIPERIP') describing Tier 0 board peripherals (0x100B UART/I2C/GPIO/SPI
++ * with _HID, _UID, _STA, optional _CRS Memory32Fixed+Interrupt, and _DSD),
++ * board GPIO maps (0x100C), and Tier 1 opaque vendor extension provenance
++ * (0x2000-0x2FFF).
++ *
++ * Returns SFI_STATUS_NOT_FOUND if no peripherals, GPIOs, or vendor extensions
++ * are present in the Transfer List.
++ */
++SFIStatus
++OpenSfiBuildAcpiBoardPeripheralsSsdt (
++  const XFERLIST_HEADER *Header,
++  uint8_t               *OutBuf,
++  uint32_t              OutCap,
++  uint32_t              *OutLen
++  );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* OPENSFI_SMBIOS_ACPI_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiStages.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiStages.h
+new file mode 100644
+index 0000000..509eae7
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiStages.h
+@@ -0,0 +1,76 @@
++/** @file
++ *  openSFI FAS v0.5 Initialization Stages, Post-Init Ops, and Stage Manifest.
++ *
++ *  Normative alignment:
++ *    - FAS v0.5 Chapter 9 (PEP -> OSIP.{MIP, ARP, PPI, OSL} -> PSP)
++ *    - FAS v0.5 Chapter 10 (INIT_STAGES & Stage Execution Order Manifest)
++ *
++ *  Proposed v0.6 extension:
++ *    - SFI_EXECUTION_PROFILE (Host-Orchestrated vs. Co-Processor / Pre-AP)
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_STAGES_H_
++#define OPENSFI_STAGES_H_
++
++#include <stdint.h>
++
++/**
++ * FAS v0.5 Chapter 10 Enumerated Initialization Stage Identifiers.
++ * Numeric values are identifiers only; execution order is governed strictly
++ * by the SoC Stage Execution Order Manifest.
++ */
++typedef enum {
++  SFI_INIT_STAGE_LIB_INIT          = 0,  /* Optional sizing/metadata query */
++  SFI_STAGE_MEM_INIT               = 1,  /* OSIP.MIP: Complete DRAM & map  */
++  SFI_STAGE_SI_RECONFIG            = 2,  /* OSIP.ARP: Iterative IO/PCI cfg */
++  SFI_STAGE_RESET_REQUEST          = 3,  /* OSIP.ARP: Conditional reset    */
++  SFI_STAGE_POST_PCI_INIT          = 4,  /* OSIP.PPI: Post-PCI silicon cfg */
++  SFI_STAGE_PREPARE_FOR_OS_HANDOFF = 5,  /* OSIP.OSL: Final silicon prep   */
++  SFI_STAGE_EXIT_HOST_FW           = 6,  /* OSIP.OSL: Firmware exit/lock   */
++  SFI_STAGE_MAX
++} INIT_STAGES;
++
++/**
++ * Post-Silicon Initialization Operations for ExecutePostSiliconInitOp().
++ */
++typedef enum {
++  SFI_POST_INIT_OP_RESERVED        = 0,
++  SFI_POST_INIT_OP_SMM_LOCK        = 1,
++  SFI_POST_INIT_OP_END_OF_POST     = 2,
++  SFI_POST_INIT_OP_TELEMETRY_SYNC  = 3,
++  SFI_POST_INIT_OP_LOCKDOWN        = 4,
++  SFI_POST_INIT_OP_MAX
++} POST_INIT_OPS;
++
++/**
++ * Proposed v0.6 Extension: Silicon Execution Profile.
++ * Distinguishes traditional host-orchestrated silicon init from disaggregated
++ * hyperscale SoCs where an SCP/MC executes early stages prior to AP reset.
++ */
++typedef enum {
++  SFI_EXEC_PROFILE_HOST_ORCHESTRATED  = 0,
++  SFI_EXEC_PROFILE_COPROCESSOR_PRE_AP = 1
++} SFI_EXECUTION_PROFILE;
++
++#define SFI_MANIFEST_VERSION_1       0x00010000U
++#define SFI_STAGE_FLAG_OPTIONAL      (1U << 0)
++#define SFI_STAGE_FLAG_ITERATIVE     (1U << 1)
++#define SFI_STAGE_FLAG_PRE_COMPLETED (1U << 2) /* Completed in PEP by SCP/MC */
++
++typedef struct {
++  uint32_t    StageID;
++  uint32_t    Flags;
++  const char  *StageName;
++} SFI_STAGE_ENTRY;
++
++typedef struct {
++  uint32_t               ManifestVersion;
++  uint32_t               ExecutionProfile;
++  const char             *TargetName;
++  uint32_t               StageCount;
++  const SFI_STAGE_ENTRY  *Stages;
++} SFI_STAGE_MANIFEST;
++
++#endif /* OPENSFI_STAGES_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiStatus.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiStatus.h
+new file mode 100644
+index 0000000..7b242e7
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiStatus.h
+@@ -0,0 +1,34 @@
++/** @file
++ *  openSFI FAS v0.5 Status Codes.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_STATUS_H_
++#define OPENSFI_STATUS_H_
++
++#include <stdint.h>
++
++typedef uint64_t SFIStatus;
++
++#define SFI_ERROR_BIT                    (1ULL << 63)
++#define SFI_ENCODE_ERROR(Code)           (SFI_ERROR_BIT | (uint64_t)(Code))
++#define SFI_IS_ERROR(Status)             (((Status) & SFI_ERROR_BIT) != 0ULL)
++
++#define SFI_SUCCESS                      0ULL
++#define SFI_STATUS_INVALID_PARAMETER     SFI_ENCODE_ERROR(1)
++#define SFI_STATUS_UNSUPPORTED_SOC       SFI_ENCODE_ERROR(2)
++#define SFI_STATUS_UNSUPPORTED_STAGE     SFI_ENCODE_ERROR(3)
++#define SFI_STATUS_UNSUPPORTED_OP        SFI_ENCODE_ERROR(4)
++#define SFI_STATUS_OUT_OF_MEMORY         SFI_ENCODE_ERROR(5)
++#define SFI_STATUS_BUFFER_TOO_SMALL      SFI_ENCODE_ERROR(6)
++#define SFI_STATUS_TRANSFER_LIST_FULL    SFI_ENCODE_ERROR(7)
++#define SFI_STATUS_INVALID_FORMAT        SFI_ENCODE_ERROR(8)
++#define SFI_STATUS_CHECKSUM_MISMATCH     SFI_ENCODE_ERROR(9)
++#define SFI_STATUS_SECURITY_VIOLATION    SFI_ENCODE_ERROR(10)
++#define SFI_STATUS_NOT_FOUND             SFI_ENCODE_ERROR(11)
++#define SFI_STATUS_DEVICE_ERROR          SFI_ENCODE_ERROR(12)
++#define SFI_STATUS_RECONFIG_REQUIRED     SFI_ENCODE_ERROR(13)
++#define SFI_STATUS_RESET_REQUIRED        SFI_ENCODE_ERROR(14)
++
++#endif /* OPENSFI_STATUS_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiTransferList.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiTransferList.h
+new file mode 100644
+index 0000000..4cc91af
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiTransferList.h
+@@ -0,0 +1,397 @@
++/** @file
++ *  Normative Firmware Handoff v2 Transfer List (0x4A0FB10B) & openSFI Tags.
++ *
++ *  Binary wire format conforms byte-for-byte to:
++ *    - Arm Firmware Handoff Specification v1.0 / Protocol Version 2
++ *      (EDK2 ArmPkg/Include/IndustryStandard/ArmTransferList.h)
++ *    - openSFI FAS v0.5 Section 8.6 (0x1000-0x1FFF openSFI tags,
++ *      0x2000-0x2FFF SoC-family tags)
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_TRANSFER_LIST_H_
++#define OPENSFI_TRANSFER_LIST_H_
++
++#include <stddef.h>
++#include <stdint.h>
++#include <stdbool.h>
++#include <opensfi/OpenSfiStatus.h>
++
++/* Firmware Handoff v2 Constants */
++#define XFERLIST_SIGNATURE              0x4A0FB10BU
++#define XFERLIST_VERSION                2U
++#define XFERLIST_DEFAULT_ALIGNMENT_POW2 3U /* 2^3 = 8 bytes */
++#define XFERLIST_FL_HAS_CHECKSUM        (1U << 0)
++
++/* Standard Firmware Handoff Tags (0x0000 - 0x0FFF) -- NEVER COLLIDE */
++#define XFERLIST_TAG_EMPTY                0x0000U
++#define XFERLIST_TAG_FDT                  0x0001U
++#define XFERLIST_TAG_HOB                  0x0002U
++#define XFERLIST_TAG_HOB_LIST             0x0003U
++#define XFERLIST_TAG_ACPI_TABLE_AGGREGATE 0x0004U /* Ready ACPI table(s) */
++#define XFERLIST_TAG_TPM_EVENT_LOG        0x0005U
++#define XFERLIST_TAG_TPM_CRB_BASE         0x0006U
++
++/* Normative openSFI FAS v0.5 Tags (0x1000 - 0x1FFF) */
++#define XFERLIST_TAG_OPENSFI_MIN          0x1000U
++#define XFERLIST_TAG_BOOT_MODE            0x1001U /* FAS v0.5 Sec 8.6.2 */
++#define XFERLIST_TAG_LOG                  0x1002U /* FAS v0.5 Sec 8.6.3 */
++
++/* Proposed v0.6 openSFI Tags (0x1003 - 0x1FFF) */
++#define XFERLIST_TAG_RESOURCE_DESCRIPTOR  0x1003U /* Memory/CAR/MMIO fragment */
++#define XFERLIST_TAG_SMBIOS_RECORD        0x1004U /* Ready DMTF SMBIOS record */
++#define XFERLIST_TAG_CPU_TOPOLOGY         0x1005U /* ISA-neutral CPU fragment */
++#define XFERLIST_TAG_INTERRUPT_CTRL       0x1006U /* GICv3 or x86 APIC/IOAPIC */
++#define XFERLIST_TAG_PCIE_TOPOLOGY        0x1007U /* ECAM/MMIO + Root Ports   */
++#define XFERLIST_TAG_NUMA_AFFINITY        0x1008U /* SRAT affinity fragment   */
++#define XFERLIST_TAG_UPCI_PROVENANCE      0x1009U /* Active UPCI policy audit */
++#define XFERLIST_TAG_STAGE_TELEMETRY      0x100AU /* Per-stage latency/status */
++#define XFERLIST_TAG_BOARD_PERIPHERAL     0x100BU /* Tier 0 UART/I2C/GPIO/SPI */
++#define XFERLIST_TAG_GPIO_MAP             0x100CU /* Board GPIO pin wiring    */
++#define XFERLIST_TAG_OPENSFI_MAX          0x1FFFU
++
++/* SoC-Family / Vendor Extension Tags (0x2000 - 0x2FFF) */
++#define XFERLIST_TAG_VENDOR_MIN           0x2000U
++#define XFERLIST_TAG_VENDOR_MAX           0x2FFFU
++
++#pragma pack(push, 1)
++
++/**
++ * Firmware Handoff v2 Transfer List Header (24 bytes).
++ */
++typedef struct {
++  uint32_t Signature;   /* Must be 0x4A0FB10B */
++  uint8_t  Checksum;    /* 8-bit modulo-256 sum of [0..UsedSize) == 0 */
++  uint8_t  Version;     /* Protocol version (2) */
++  uint8_t  HeaderSize;  /* Size of this header in bytes (24) */
++  uint8_t  Alignment;   /* Power-of-two max alignment (min 3 => 8 bytes) */
++  uint32_t UsedSize;    /* Header + all entries in bytes */
++  uint32_t TotalSize;   /* Total allocated capacity in bytes */
++  uint32_t Flags;       /* XFERLIST_FL_* */
++  uint32_t Reserved;    /* Must be 0 */
++} XFERLIST_HEADER;
++
++/**
++ * Firmware Handoff v2 Transfer Entry Header (8 bytes).
++ * TagID occupies bits [23:0]; HeaderSize occupies bits [31:24].
++ */
++typedef struct {
++  uint16_t TagIDLow;    /* Lower 16 bits of 24-bit TagID */
++  uint8_t  TagIDHigh;   /* Upper 8 bits of 24-bit TagID */
++  uint8_t  HeaderSize;  /* Size of this entry header in bytes (8) */
++  uint32_t DataSize;    /* Payload size in bytes */
++} XFERLIST_ENTRY_HEADER;
++
++/* Tag 0x1001: XFERLIST_BOOT_MODE (FAS v0.5 Sec 8.6.2) */
++typedef struct {
++  uint32_t BootMode;    /* UEFI PI EFI_BOOT_MODE */
++} XFERLIST_BOOT_MODE_DATA;
++
++/* Tag 0x1002: XFERLIST_LOG header (FAS v0.5 Sec 8.6.3) */
++typedef struct {
++  uint32_t Instance;    /* Sequential instance ID starting at 0 */
++  /* Followed by null-terminated UTF-8 event_log string */
++} XFERLIST_LOG_HEADER;
++
++/* Tag 0x1003: XFERLIST_RESOURCE_DESCRIPTOR */
++typedef enum {
++  XferResourceSystemMemory       = 0,
++  XferResourceReservedMemory     = 1,
++  XferResourceAcpiReclaimable    = 2,
++  XferResourceAcpiNvs            = 3,
++  XferResourceMmio               = 4,
++  XferResourceFirmwareDevice     = 5,
++  XferResourceTemporaryRam       = 6,
++  XferResourceCxlMemory          = 7
++} XFERLIST_RESOURCE_TYPE;
++
++typedef struct {
++  uint32_t Type;
++  uint32_t Attributes;
++  uint64_t PhysicalStart;
++  uint64_t ResourceLength;
++} XFERLIST_RESOURCE_DESCRIPTOR;
++
++/* Tag 0x1005: XFERLIST_CPU_TOPOLOGY (variable-length core array) */
++#define XFERLIST_CPU_ARCH_X86_64 1U
++#define XFERLIST_CPU_ARCH_ARM64  2U
++
++typedef struct {
++  uint64_t HardwareID;  /* MPIDR_EL1 on ARM64, APIC ID on x86_64 */
++  uint32_t NumaNodeID;
++  uint32_t Flags;       /* Bit 0: Enabled, Bit 1: BSP */
++} XFERLIST_CPU_CORE_ENTRY;
++
++typedef struct {
++  uint32_t Arch;
++  uint32_t NumCpus;
++  uint32_t Sockets;
++  uint32_t Clusters;
++  uint32_t CoresPerCluster;
++  uint32_t ThreadsPerCore;
++  /* Followed by XFERLIST_CPU_CORE_ENTRY Cores[NumCpus] */
++} XFERLIST_CPU_TOPOLOGY_HEADER;
++
++/* Tag 0x1006: XFERLIST_INTERRUPT_CTRL */
++#define XFERLIST_INTC_TYPE_GICV3     1U
++#define XFERLIST_INTC_TYPE_X86_APIC  2U
++
++typedef struct {
++  uint32_t ControllerType;
++  uint32_t VersionMajor;
++  uint32_t VersionMinor;
++  uint32_t Reserved;
++  uint64_t BaseAddr0;   /* GICD on ARM64; Local APIC base on x86 */
++  uint64_t BaseAddr1;   /* GICR on ARM64; IOAPIC base on x86 */
++  uint64_t BaseAddr2;   /* GIC ITS on ARM64; 0 on x86 */
++} XFERLIST_INTERRUPT_CTRL_DESC;
++
++/* Tag 0x1007: XFERLIST_PCIE_TOPOLOGY (variable-length root port array) */
++#define XFERLIST_PCIE_PORT_FLAG_ENABLED      (1U << 0)
++#define XFERLIST_PCIE_PORT_FLAG_SLOT_IMPL    (1U << 1)
++#define XFERLIST_PCIE_PORT_FLAG_CXL          (1U << 2)
++#define XFERLIST_PCIE_PORT_FLAG_HOTPLUG      (1U << 3)
++#define XFERLIST_PCIE_PORT_FLAG_POLICY_CAP   (1U << 4)
++
++typedef struct {
++  uint16_t PortIndex;
++  uint8_t  SocketID;
++  uint8_t  Segment;
++  uint8_t  Bus;
++  uint8_t  Device;
++  uint8_t  Function;
++  uint8_t  MaxSpeedGen;
++  uint8_t  MaxLinkWidth;
++  uint8_t  CurrentSpeedGen;
++  uint8_t  CurrentLinkWidth;
++  uint8_t  Flags;
++  uint32_t SlotPowerLimitMw;
++  uint16_t PhysicalSlotNumber;
++  uint16_t Reserved;
++  char     SlotDesignation[32];
++} XFERLIST_PCIE_ROOT_PORT_DESC;
++
++typedef struct {
++  uint16_t Segment;
++  uint8_t  StartBus;
++  uint8_t  EndBus;
++  uint32_t PortCount;
++  uint64_t EcamBase;
++  uint64_t EcamSize;
++  uint64_t Mmio32Base;
++  uint64_t Mmio32Size;
++  uint64_t Mmio64Base;
++  uint64_t Mmio64Size;
++  /* Followed by XFERLIST_PCIE_ROOT_PORT_DESC Ports[PortCount] */
++} XFERLIST_PCIE_TOPOLOGY_HEADER;
++
++/* Tag 0x1008: XFERLIST_NUMA_AFFINITY */
++#define XFERLIST_NUMA_DOMAIN_MEMORY  1U
++#define XFERLIST_NUMA_DOMAIN_CPU     2U
++#define XFERLIST_NUMA_DOMAIN_CXL     3U
++
++typedef struct {
++  uint32_t DomainType;
++  uint32_t ProximityDomain;
++  uint64_t BaseAddress;
++  uint64_t Length;
++  uint32_t Flags;
++  uint32_t Reserved;
++} XFERLIST_NUMA_AFFINITY_DESC;
++
++/* Tag 0x1009: XFERLIST_UPCI_PROVENANCE */
++#define XFERLIST_UPCI_SOURCE_NONE              0U
++#define XFERLIST_UPCI_SOURCE_STATIC_FALLBACK   1U
++#define XFERLIST_UPCI_SOURCE_DYNAMIC_WIRE      2U
++#define XFERLIST_UPCI_SOURCE_DEGRADED_FALLBACK 3U
++#define XFERLIST_UPCI_FLAG_NV_ROLLBACK_ACTIVE  (1U << 8)
++#define XFERLIST_UPCI_FLAG_UNSIGNED_REJECT     (1U << 9)
++#define XFERLIST_UPCI_FLAG_REVOKED_KEY_REJECT  (1U << 10)
++#define XFERLIST_UPCI_FLAG_UNKNOWN_KEY_REJECT  (1U << 11)
++#define XFERLIST_UPCI_FLAG_BAD_SIG_REJECT      (1U << 12)
++#define XFERLIST_UPCI_FLAG_TIER1_HYBRID        (1U << 13)
++#define XFERLIST_UPCI_FLAG_ROLLBACK_REJECT     (1U << 14)
++#define XFERLIST_UPCI_FLAG_AUTHENTICATED       (1U << 15)
++/* Bits [23:16] encode the verified KeyID (0..255) when AUTHENTICATED is set. */
++#define XFERLIST_UPCI_KEY_ID_SHIFT             16U
++#define XFERLIST_UPCI_KEY_ID_MASK              0x00FF0000U
++/* Bits [31:24] encode the active rollback floor (0..255) enforced at verify. */
++#define XFERLIST_UPCI_RB_FLOOR_SHIFT           24U
++#define XFERLIST_UPCI_RB_FLOOR_MASK            0xFF000000U
++
++typedef struct {
++  uint32_t PolicySource;
++  uint32_t SchemaVersion;
++  uint32_t WireCrc32;
++  uint32_t WireLength;
++  uint32_t TagCount;
++  uint32_t Flags;
++  char     BoardName[32];
++} XFERLIST_UPCI_PROVENANCE_DESC;
++
++/* Tag 0x100A: XFERLIST_STAGE_TELEMETRY */
++typedef struct {
++  uint32_t  StageID;
++  uint32_t  Iteration;
++  SFIStatus Status;
++  uint64_t  DurationUs;
++  uint32_t  OutputFlags;
++  uint32_t  TransferListUsedBytes;
++} XFERLIST_STAGE_TELEMETRY_DESC;
++
++/* Tag 0x100B: XFERLIST_BOARD_PERIPHERAL (96 bytes, mirrors UPCI 0x000A) */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  PeripheralType; /* UPCI_PERIPH_TYPE_* */
++  uint8_t  BusIndex;
++  uint8_t  BusAddress;
++  uint16_t Flags;          /* UPCI_PERIPH_FLAG_* */
++  uint16_t InstanceUid;
++  uint64_t BaseAddress;
++  uint32_t AddressLength;
++  uint32_t IrqGsi;
++  uint32_t ClockFreqHz;
++  char     AcpiHid[12];
++  char     Compatible[32];
++  char     Label[24];
++} XFERLIST_BOARD_PERIPHERAL_DESC;
++
++/* Tag 0x100C: XFERLIST_GPIO_MAP (32 bytes, mirrors UPCI 0x0004) */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  Direction;      /* 0=in, 1=out */
++  uint8_t  ActiveLevel;    /* 0=low, 1=high */
++  uint8_t  InterruptMode;
++  uint16_t PinNumber;
++  uint16_t Reserved;
++  char     NetName[24];
++} XFERLIST_GPIO_PIN_DESC;
++
++#pragma pack(pop)
++
++/* Compile-time wire layout assertions */
++typedef char SfiAssertTlHdrSize[(sizeof(XFERLIST_HEADER) == 24) ? 1 : -1];
++typedef char SfiAssertTeHdrSize[(sizeof(XFERLIST_ENTRY_HEADER) == 8) ? 1 : -1];
++typedef char SfiAssertTlPeriphSize[(sizeof(XFERLIST_BOARD_PERIPHERAL_DESC) == 96) ? 1 : -1];
++typedef char SfiAssertTlGpioSize[(sizeof(XFERLIST_GPIO_PIN_DESC) == 32) ? 1 : -1];
++
++typedef struct {
++  const XFERLIST_HEADER       *Header;
++  uint32_t                    Offset;
++} XFERLIST_ITERATOR;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++static inline uint32_t
++XferListEntryGetTagID (
++  const XFERLIST_ENTRY_HEADER *Entry
++  )
++{
++  return (uint32_t)Entry->TagIDLow | ((uint32_t)Entry->TagIDHigh << 16);
++}
++
++static inline void
++XferListEntrySetTagID (
++  XFERLIST_ENTRY_HEADER *Entry,
++  uint32_t              TagID
++  )
++{
++  Entry->TagIDLow  = (uint16_t)(TagID & 0xFFFFU);
++  Entry->TagIDHigh = (uint8_t)((TagID >> 16) & 0xFFU);
++}
++
++SFIStatus
++XferListInit (
++  XFERLIST_HEADER *Header,
++  uint32_t        TotalSize
++  );
++
++SFIStatus
++XferListValidate (
++  const XFERLIST_HEADER *Header,
++  uint32_t              MaxBufferSize
++  );
++
++void
++XferListUpdateChecksum (
++  XFERLIST_HEADER *Header
++  );
++
++SFIStatus
++XferListAppend (
++  XFERLIST_HEADER *Header,
++  uint32_t        TagID,
++  const void      *Payload,
++  uint32_t        PayloadSize
++  );
++
++SFIStatus
++XferListAppendSplit (
++  XFERLIST_HEADER *Header,
++  uint32_t        TagID,
++  const void      *Prefix,
++  uint32_t        PrefixSize,
++  const void      *Suffix,
++  uint32_t        SuffixSize
++  );
++
++SFIStatus
++XferListReserveEntry (
++  XFERLIST_HEADER *Header,
++  uint32_t        TagID,
++  uint32_t        PayloadSize,
++  void            **PayloadOut
++  );
++
++SFIStatus
++XferListAddResource (
++  XFERLIST_HEADER        *Header,
++  XFERLIST_RESOURCE_TYPE Type,
++  uint64_t               PhysicalStart,
++  uint64_t               ResourceLength,
++  uint32_t               Attributes
++  );
++
++SFIStatus
++XferListAddBootMode (
++  XFERLIST_HEADER *Header,
++  uint32_t        BootMode
++  );
++
++SFIStatus
++XferListAddLog (
++  XFERLIST_HEADER *Header,
++  uint32_t        Instance,
++  const char      *Message
++  );
++
++SFIStatus
++XferListIterInit (
++  const XFERLIST_HEADER *Header,
++  XFERLIST_ITERATOR     *Iter
++  );
++
++bool
++XferListIterNext (
++  XFERLIST_ITERATOR           *Iter,
++  uint32_t                    *TagIDOut,
++  const void                  **PayloadOut,
++  uint32_t                    *PayloadSizeOut
++  );
++
++SFIStatus
++XferListFindFirst (
++  const XFERLIST_HEADER *Header,
++  uint32_t              TagID,
++  const void            **PayloadOut,
++  uint32_t              *PayloadSizeOut
++  );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* OPENSFI_TRANSFER_LIST_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiUpciWire.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiUpciWire.h
+new file mode 100644
+index 0000000..dad3340
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/include/opensfi/OpenSfiUpciWire.h
+@@ -0,0 +1,378 @@
++/** @file
++ *  UPCI v0.2 Canonical Binary Wire Format (UPCI_BLOB).
++ *
++ *  Zero-allocation, relocatable, CRC32-verified TLV representation of board
++ *  topology and platform configuration policy. Consumable in CAR/SRAM, MC/SCP,
++ *  TF-A, EDK2, and coreboot without runtime YAML/JSON/CBOR parsing.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_UPCI_WIRE_H_
++#define OPENSFI_UPCI_WIRE_H_
++
++#include <stddef.h>
++#include <stdint.h>
++#include <stdbool.h>
++#include <opensfi/OpenSfiStatus.h>
++
++#define UPCI_WIRE_MAGIC                    0x55504349U /* 'UPCI' */
++#define UPCI_WIRE_VERSION_2                0x00020000U
++
++/* Signed UPCI Policy Envelope (RoT / RO-key authenticated wrapper) */
++#define UPCI_SIGNED_MAGIC                  0x53504355U /* 'UCPS' */
++#define UPCI_SIGNED_VERSION_1              0x00010000U
++#define UPCI_SIGN_ALG_ED25519              1U
++#define UPCI_SIGN_ALG_HOST_CALLBACK        2U
++#define UPCI_SIGN_ALG_ROT_PREVERIFIED      3U
++#define UPCI_SIGNED_HEADER_SIGNED_BYTES    24U
++
++/* Canonical UPCI Wire Tags (0x0001 - 0x0FFF) */
++#define UPCI_WIRE_TAG_PLATFORM_META        0x0001U
++#define UPCI_WIRE_TAG_PCIE_PORT            0x0002U
++#define UPCI_WIRE_TAG_MEMORY_POLICY        0x0003U
++#define UPCI_WIRE_TAG_GPIO_PIN             0x0004U
++#define UPCI_WIRE_TAG_RETIMER              0x0005U
++#define UPCI_WIRE_TAG_I2C_ROUTE            0x0006U
++#define UPCI_WIRE_TAG_SLOT_METADATA        0x0007U
++#define UPCI_WIRE_TAG_CLOCK_POWER_PHY      0x0008U
++#define UPCI_WIRE_TAG_STRAP_RULE           0x0009U
++#define UPCI_WIRE_TAG_BOARD_PERIPHERAL     0x000AU
++
++/* Board Peripheral Types (Tier 0 Structural) */
++#define UPCI_PERIPH_TYPE_UART              1U
++#define UPCI_PERIPH_TYPE_I2C_CONTROLLER    2U
++#define UPCI_PERIPH_TYPE_I2C_DEVICE        3U
++#define UPCI_PERIPH_TYPE_GPIO_CONTROLLER   4U
++#define UPCI_PERIPH_TYPE_SPI_CONTROLLER    5U
++
++/* Board Peripheral Flags */
++#define UPCI_PERIPH_FLAG_ENABLED           (1U << 0)
++#define UPCI_PERIPH_FLAG_MMIO              (1U << 1)
++#define UPCI_PERIPH_FLAG_IO_PORT           (1U << 2)
++#define UPCI_PERIPH_FLAG_IRQ_ACTIVE_LOW    (1U << 3)
++#define UPCI_PERIPH_FLAG_IRQ_EDGE          (1U << 4)
++
++/* Vendor Extension Namespace (0x2000 - 0x2FFF) -- Tier 1 Escape Hatch */
++#define UPCI_WIRE_TAG_VENDOR_EXT_MIN       0x2000U
++#define UPCI_WIRE_TAG_VENDOR_EXT_MAX       0x2FFFU
++
++/* Header Flags */
++#define UPCI_WIRE_FLAG_STRICT_ENFORCE      (1U << 0)
++#define UPCI_WIRE_FLAG_FORCE_DEFAULTS      (1U << 1)
++#define UPCI_WIRE_FLAG_HAS_VENDOR_EXT      (1U << 2)
++
++/* Bifurcation Codes */
++#define UPCI_BIFUR_AUTO                    0U
++#define UPCI_BIFUR_X16                     1U
++#define UPCI_BIFUR_X8X8                    2U
++#define UPCI_BIFUR_X4X4X4X4                3U
++#define UPCI_BIFUR_X8X4X4                  4U
++#define UPCI_BIFUR_X4X4X8                  5U
++#define UPCI_BIFUR_X8                      6U
++#define UPCI_BIFUR_X4                      7U
++#define UPCI_BIFUR_X2                      8U
++#define UPCI_BIFUR_X1                      9U
++
++/* Port Flags */
++#define UPCI_PORT_FLAG_ENABLED             (1U << 0)
++#define UPCI_PORT_FLAG_CXL_SUPPORTED       (1U << 1)
++#define UPCI_PORT_FLAG_HOTPLUG_BASIC       (1U << 2)
++#define UPCI_PORT_FLAG_HOTPLUG_MANAGED     (1U << 3)
++
++#pragma pack(push, 1)
++
++typedef struct {
++  uint32_t Magic;          /* UPCI_WIRE_MAGIC ('UPCI') */
++  uint32_t Version;        /* UPCI_WIRE_VERSION_2 */
++  uint32_t TotalLength;    /* Header + all TLVs in bytes */
++  uint32_t Crc32;          /* IEEE 802.3 CRC32 over bytes [24..TotalLength) */
++  uint32_t TargetSocID;    /* 0 = generic/multi-target */
++  uint16_t TagCount;       /* Number of TLV entries */
++  uint16_t Flags;          /* UPCI_WIRE_FLAG_* */
++} UPCI_WIRE_HEADER;
++
++typedef struct {
++  uint16_t TagID;
++  uint16_t Reserved;
++  uint32_t Length;         /* Payload length in bytes (excluding 8-byte header) */
++} UPCI_WIRE_TAG_HEADER;
++
++/* Tag 0x0001: Platform Metadata */
++typedef struct {
++  uint16_t BoardRevision;
++  uint16_t SocketCount;
++  char     BoardName[32];
++  char     ChassisType[16];
++} UPCI_WIRE_PLATFORM_META;
++
++/* Tag 0x0002: PCIe Port Policy (one per physical port / subport) */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  DieID;
++  uint8_t  ControllerID;
++  uint8_t  PortIndex;
++  uint8_t  StartLane;
++  uint8_t  LaneWidth;
++  uint8_t  BifurcationMode;
++  uint8_t  MaxGen;
++  uint8_t  Flags;
++  uint8_t  ClockDomain;
++  uint16_t PhysicalSlotNumber;
++  uint32_t SlotPowerLimitMw;
++  char     PortName[24];
++} UPCI_WIRE_PCIE_PORT;
++
++/* Tag 0x0003: Memory / NUMA Policy */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  ChannelMask;
++  uint16_t MaxSpeedMtps;
++  uint32_t MaxMemLimitMb;  /* 0 = unlimited */
++  uint32_t Flags;          /* Bit 0: ECC required, Bit 1: Interleave enable */
++  uint32_t Reserved;
++} UPCI_WIRE_MEMORY_POLICY;
++
++/* Tag 0x0004: GPIO Pin */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  Direction;      /* 0=in, 1=out */
++  uint8_t  ActiveLevel;    /* 0=low, 1=high */
++  uint8_t  InterruptMode;
++  uint16_t PinNumber;
++  uint16_t Reserved;
++  char     NetName[24];
++} UPCI_WIRE_GPIO_PIN;
++
++/* Tag 0x0005: Retimer Descriptor */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  ControllerID;
++  uint8_t  PortIndex;
++  uint8_t  RetimerType;
++  uint8_t  I2cBus;
++  uint8_t  I2cAddress;
++  uint16_t Flags;
++} UPCI_WIRE_RETIMER;
++
++/* Tag 0x0006: Cascaded I2C Route */
++#define UPCI_WIRE_MAX_I2C_HOPS 4U
++
++typedef struct {
++  uint8_t MuxAddress;
++  uint8_t Channel;
++} UPCI_WIRE_I2C_HOP;
++
++typedef struct {
++  uint8_t           SocketID;
++  uint8_t           ControllerID;
++  uint8_t           PortIndex;
++  uint8_t           HostBus;
++  uint8_t           HopCount;
++  uint8_t           TargetAddress;
++  uint16_t          Reserved;
++  UPCI_WIRE_I2C_HOP Hops[UPCI_WIRE_MAX_I2C_HOPS];
++} UPCI_WIRE_I2C_ROUTE;
++
++/* Tag 0x0007: Slot Physical Metadata */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  ControllerID;
++  uint8_t  PortIndex;
++  uint8_t  FormFactor;
++  uint8_t  PhysicalLocation;
++  uint8_t  Reserved[3];
++  char     Designation[32];
++} UPCI_WIRE_SLOT_METADATA;
++
++/* Tag 0x0008: Clocking, Power Sequencing & PHY Tuning */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  ControllerID;
++  uint8_t  PortIndex;
++  uint8_t  ClockDomain;
++  uint8_t  RefClkSourceID;
++  uint8_t  LossProfile;
++  uint8_t  TxPresetRootPort;
++  uint8_t  TxPresetEndpoint;
++  uint32_t PowerOnToPerstMs;
++  uint32_t PerstSettleMs;
++} UPCI_WIRE_CLOCK_POWER_PHY;
++
++/* Tag 0x000A: Board Peripheral (Tier 0 Structural: UART/I2C/GPIO/SPI) */
++typedef struct {
++  uint8_t  SocketID;
++  uint8_t  PeripheralType; /* UPCI_PERIPH_TYPE_* */
++  uint8_t  BusIndex;       /* Parent bus/controller index */
++  uint8_t  BusAddress;     /* 7-bit I2C address or SPI chip-select */
++  uint16_t Flags;          /* UPCI_PERIPH_FLAG_* */
++  uint16_t InstanceUid;    /* ACPI _UID */
++  uint64_t BaseAddress;    /* MMIO or I/O base address (0 for bus child) */
++  uint32_t AddressLength;  /* Register window size in bytes */
++  uint32_t IrqGsi;         /* Interrupt GSI (0 if none) */
++  uint32_t ClockFreqHz;    /* Bus/baud clock in Hz */
++  char     AcpiHid[12];    /* e.g. "PRP0001", "PNP0501", "ARMH0011" */
++  char     Compatible[32]; /* DT/PRP0001 compatible string */
++  char     Label[24];      /* Board net / human label */
++} UPCI_WIRE_BOARD_PERIPHERAL;
++
++/* Tag 0x2000..0x2FFF: Vendor Extension Header */
++typedef struct {
++  uint16_t PciVendorID;    /* 0x8086=Intel, 0x1022=AMD, 0x13B5=Arm, 0x1AF4=Virt */
++  uint16_t SubType;
++  uint32_t DataLength;
++  /* Followed by opaque vendor bytes */
++} UPCI_WIRE_VENDOR_EXT_HEADER;
++
++/* Signed Policy Envelope (88 bytes fixed, immediately followed by UPCI_BLOB) */
++typedef struct {
++  uint32_t Magic;            /* UPCI_SIGNED_MAGIC ('UCPS') */
++  uint32_t EnvelopeVersion;  /* UPCI_SIGNED_VERSION_1 */
++  uint32_t Algorithm;        /* UPCI_SIGN_ALG_* */
++  uint32_t KeyID;            /* Public key slot / identifier */
++  uint32_t RollbackVersion;  /* Monotonic anti-rollback floor */
++  uint32_t PayloadLength;    /* Size of following UPCI_BLOB */
++  uint8_t  Signature[64];    /* Signature over Header[0..24) || UPCI_BLOB */
++} UPCI_SIGNED_HEADER;
++
++#pragma pack(pop)
++
++typedef char SfiAssertUpciHdrSize[(sizeof(UPCI_WIRE_HEADER) == 24) ? 1 : -1];
++typedef char SfiAssertUpciTagSize[(sizeof(UPCI_WIRE_TAG_HEADER) == 8) ? 1 : -1];
++typedef char SfiAssertUpciSignedHdrSize[(sizeof(UPCI_SIGNED_HEADER) == 88) ? 1 : -1];
++typedef char SfiAssertUpciPeriphSize[(sizeof(UPCI_WIRE_BOARD_PERIPHERAL) == 96) ? 1 : -1];
++
++typedef SFIStatus (*UPCI_CRYPTO_VERIFY_FN)(
++  uint32_t      Algorithm,
++  uint32_t      KeyID,
++  const uint8_t *HeaderBytes,
++  size_t        HeaderLen,
++  const uint8_t *PayloadBytes,
++  size_t        PayloadLen,
++  const uint8_t *Signature,
++  size_t        SignatureLen
++  );
++
++/* Keyring & Granular Verification Rejection Codes */
++#define UPCI_KEY_FLAG_REVOKED              (1U << 0)
++
++#define UPCI_REJECT_NONE                   0U
++#define UPCI_REJECT_UNSIGNED               1U
++#define UPCI_REJECT_BAD_SIGNATURE          2U
++#define UPCI_REJECT_ROLLBACK               3U
++#define UPCI_REJECT_UNKNOWN_KEY            4U
++#define UPCI_REJECT_REVOKED_KEY            5U
++#define UPCI_REJECT_MALFORMED              6U
++
++typedef struct {
++  uint32_t      KeyID;
++  uint32_t      Flags;          /* UPCI_KEY_FLAG_* */
++  const uint8_t *Ed25519PubKey; /* 32-byte Ed25519 public key */
++} UPCI_KEY_ENTRY;
++
++typedef SFIStatus (*UPCI_ROLLBACK_READ_FN)(
++  void     *Context,
++  uint32_t *FloorOut
++  );
++
++typedef SFIStatus (*UPCI_ROLLBACK_COMMIT_FN)(
++  void     *Context,
++  uint32_t NewFloor
++  );
++
++/**
++ * Storage- and transport-agnostic anti-rollback provider injected by host
++ * firmware or platform BSP (e.g., EDK2 Tpm2CommandLib/Tpm2DeviceLib across
++ * TIS/CRB/SPI/FF-A, Silicon RoT mailbox, SoC eFuses, or RPMB).
++ */
++typedef struct {
++  void                    *Context;
++  UPCI_ROLLBACK_READ_FN   ReadFloor;
++  UPCI_ROLLBACK_COMMIT_FN CommitFloor;
++} UPCI_ROLLBACK_STORE;
++
++typedef struct {
++  const uint8_t             *Ed25519PubKey;     /* Optional single 32-byte RO key */
++  uint32_t                  MinRollbackVersion; /* Reject RollbackVersion < floor */
++  bool                      RequireSignature;   /* Reject unsigned raw UPCI_BLOB */
++  bool                      RotPreVerified;     /* RoT already attested staging RAM */
++  UPCI_CRYPTO_VERIFY_FN     CustomVerifier;     /* Optional CryptoPkg/mbedTLS/vboot */
++  const UPCI_KEY_ENTRY      *Keyring;           /* Optional multi-key rotation table */
++  size_t                    KeyringCount;       /* Number of entries in Keyring */
++  uint32_t                  *RejectReasonOut;   /* Optional UPCI_REJECT_* diagnostic */
++  uint32_t                  *VerifiedKeyIDOut;  /* Optional KeyID that verified blob */
++  const UPCI_ROLLBACK_STORE *RollbackStore;     /* Optional persistent NV rollback store */
++  uint32_t                  *EffectiveFloorOut; /* Optional active rollback floor */
++  bool                      *NvStoreActiveOut;  /* Optional persistent NV store indicator */
++} UPCI_VERIFY_POLICY;
++
++typedef struct {
++  const uint8_t *Blob;
++  size_t        BlobSize;
++  size_t        Offset;
++  uint16_t      Index;
++  uint16_t      TagCount;
++} UPCI_WIRE_ITERATOR;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++uint32_t
++UpciWireCalculateCrc32 (
++  const uint8_t *Buffer,
++  size_t        Length
++  );
++
++SFIStatus
++UpciWireValidate (
++  const void *Blob,
++  size_t     BlobSize
++  );
++
++/**
++ * Unwraps an optional UPCI_SIGNED_HEADER ('UCPS') envelope (enforcing
++ * signature verification and anti-rollback floor) and validates the inner
++ * UPCI_BLOB ('UPCI'). Raw unsigned blobs are accepted unless
++ * VerifyPolicy->RequireSignature is set.
++ */
++SFIStatus
++UpciWireUnwrapAndValidate (
++  const void               *Input,
++  size_t                   InputSize,
++  const UPCI_VERIFY_POLICY *VerifyPolicy,
++  const uint8_t            **WireBlobOut,
++  size_t                   *WireBlobSizeOut,
++  bool                     *AuthenticatedOut,
++  uint32_t                 *RollbackVersionOut
++  );
++
++SFIStatus
++UpciWireIterInit (
++  const void         *Blob,
++  size_t             BlobSize,
++  UPCI_WIRE_ITERATOR *Iter
++  );
++
++bool
++UpciWireIterNext (
++  UPCI_WIRE_ITERATOR *Iter,
++  uint16_t           *TagIDOut,
++  const void         **PayloadOut,
++  uint32_t           *PayloadSizeOut
++  );
++
++SFIStatus
++UpciWireFindFirst (
++  const void *Blob,
++  size_t     BlobSize,
++  uint16_t   TagID,
++  const void **PayloadOut,
++  uint32_t   *PayloadSizeOut
++  );
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* OPENSFI_UPCI_WIRE_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/SfiCrypto.c b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/SfiCrypto.c
+new file mode 100644
+index 0000000..49178f0
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/SfiCrypto.c
+@@ -0,0 +1,834 @@
++/** @file
++ *  Freestanding SHA-512 & RFC 8032 Ed25519 Signature Verification.
++ *
++ *  Curve25519 field arithmetic follows the public-domain TweetNaCl 16-limb
++ *  representation (Bernstein et al.), adapted to strict C89 with zero libc
++ *  dependencies and canonical scalar bounds checks per RFC 8032.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#include <opensfi/OpenSfiCrypto.h>
++
++#if defined(__GNUC__) || defined(__clang__)
++#define SFI_NOINLINE __attribute__((__noinline__))
++#else
++#define SFI_NOINLINE
++#endif
++#include "SfiMem.h"
++
++/* -------------------------------------------------------------------------
++ * SHA-512 (FIPS 180-4)
++ * ------------------------------------------------------------------------- */
++
++static const uint64_t gSha512K[80] = {
++  0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
++  0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
++  0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
++  0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
++  0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
++  0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
++  0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
++  0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
++  0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
++  0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
++  0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
++  0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
++  0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
++  0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
++  0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
++  0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
++  0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
++  0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
++  0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
++  0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL
++};
++
++static uint64_t
++Ror64 (
++  uint64_t Val,
++  unsigned Shift
++  )
++{
++  return (Val >> Shift) | (Val << (64U - Shift));
++}
++
++static uint64_t
++LoadBe64 (
++  const uint8_t *P
++  )
++{
++  return ((uint64_t)P[0] << 56) | ((uint64_t)P[1] << 48) |
++         ((uint64_t)P[2] << 40) | ((uint64_t)P[3] << 32) |
++         ((uint64_t)P[4] << 24) | ((uint64_t)P[5] << 16) |
++         ((uint64_t)P[6] << 8)  | (uint64_t)P[7];
++}
++
++static void
++StoreBe64 (
++  uint8_t  *P,
++  uint64_t Val
++  )
++{
++  P[0] = (uint8_t)(Val >> 56);
++  P[1] = (uint8_t)(Val >> 48);
++  P[2] = (uint8_t)(Val >> 40);
++  P[3] = (uint8_t)(Val >> 32);
++  P[4] = (uint8_t)(Val >> 24);
++  P[5] = (uint8_t)(Val >> 16);
++  P[6] = (uint8_t)(Val >> 8);
++  P[7] = (uint8_t)(Val);
++}
++
++static void
++Sha512Compress (
++  uint64_t      State[8],
++  const uint8_t *Block
++  )
++{
++  uint64_t W[80];
++  uint64_t A;
++  uint64_t B;
++  uint64_t C;
++  uint64_t D;
++  uint64_t E;
++  uint64_t F;
++  uint64_t G;
++  uint64_t H;
++  unsigned I;
++
++  for (I = 0U; I < 16U; I++) {
++    W[I] = LoadBe64(Block + (I * 8U));
++  }
++  for (I = 16U; I < 80U; I++) {
++    uint64_t S0;
++    uint64_t S1;
++
++    S0   = Ror64(W[I - 15U], 1U) ^ Ror64(W[I - 15U], 8U) ^ (W[I - 15U] >> 7);
++    S1   = Ror64(W[I - 2U], 19U) ^ Ror64(W[I - 2U], 61U) ^ (W[I - 2U] >> 6);
++    W[I] = W[I - 16U] + S0 + W[I - 7U] + S1;
++  }
++
++  A = State[0];
++  B = State[1];
++  C = State[2];
++  D = State[3];
++  E = State[4];
++  F = State[5];
++  G = State[6];
++  H = State[7];
++
++  for (I = 0U; I < 80U; I++) {
++    uint64_t Sig1;
++    uint64_t Ch;
++    uint64_t T1;
++    uint64_t Sig0;
++    uint64_t Maj;
++    uint64_t T2;
++
++    Sig1 = Ror64(E, 14U) ^ Ror64(E, 18U) ^ Ror64(E, 41U);
++    Ch   = (E & F) ^ ((~E) & G);
++    T1   = H + Sig1 + Ch + gSha512K[I] + W[I];
++    Sig0 = Ror64(A, 28U) ^ Ror64(A, 34U) ^ Ror64(A, 39U);
++    Maj  = (A & B) ^ (A & C) ^ (B & C);
++    T2   = Sig0 + Maj;
++
++    H = G;
++    G = F;
++    F = E;
++    E = D + T1;
++    D = C;
++    C = B;
++    B = A;
++    A = T1 + T2;
++  }
++
++  State[0] += A;
++  State[1] += B;
++  State[2] += C;
++  State[3] += D;
++  State[4] += E;
++  State[5] += F;
++  State[6] += G;
++  State[7] += H;
++}
++
++void
++OpenSfiSha512Init (
++  OPENSFI_SHA512_CTX *Ctx
++  )
++{
++  if (Ctx == NULL) {
++    return;
++  }
++  SfiMemZero(Ctx, sizeof(*Ctx));
++  Ctx->State[0] = 0x6a09e667f3bcc908ULL;
++  Ctx->State[1] = 0xbb67ae8584caa73bULL;
++  Ctx->State[2] = 0x3c6ef372fe94f82bULL;
++  Ctx->State[3] = 0xa54ff53a5f1d36f1ULL;
++  Ctx->State[4] = 0x510e527fade682d1ULL;
++  Ctx->State[5] = 0x9b05688c2b3e6c1fULL;
++  Ctx->State[6] = 0x1f83d9abfb41bd6bULL;
++  Ctx->State[7] = 0x5be0cd19137e2179ULL;
++}
++
++void
++OpenSfiSha512Update (
++  OPENSFI_SHA512_CTX *Ctx,
++  const uint8_t      *Data,
++  size_t             Length
++  )
++{
++  size_t Offset;
++
++  if (Ctx == NULL || (Data == NULL && Length > 0U)) {
++    return;
++  }
++
++  if (Ctx->TotalBytesLo + (uint64_t)Length < Ctx->TotalBytesLo) {
++    Ctx->TotalBytesHi++;
++  }
++  Ctx->TotalBytesLo += (uint64_t)Length;
++
++  Offset = 0U;
++  if (Ctx->BufUsed > 0U) {
++    size_t Need;
++
++    Need = 128U - (size_t)Ctx->BufUsed;
++    if (Length < Need) {
++      SfiMemCopy(Ctx->Buffer + Ctx->BufUsed, Data, Length);
++      Ctx->BufUsed += (uint32_t)Length;
++      return;
++    }
++    SfiMemCopy(Ctx->Buffer + Ctx->BufUsed, Data, Need);
++    Sha512Compress(Ctx->State, Ctx->Buffer);
++    Ctx->BufUsed = 0U;
++    Offset      += Need;
++  }
++
++  while (Length - Offset >= 128U) {
++    Sha512Compress(Ctx->State, Data + Offset);
++    Offset += 128U;
++  }
++
++  if (Length > Offset) {
++    size_t Rem;
++
++    Rem = Length - Offset;
++    SfiMemCopy(Ctx->Buffer, Data + Offset, Rem);
++    Ctx->BufUsed = (uint32_t)Rem;
++  }
++}
++
++void
++OpenSfiSha512Final (
++  OPENSFI_SHA512_CTX *Ctx,
++  uint8_t            DigestOut[OPENSFI_SHA512_DIGEST_SIZE]
++  )
++{
++  uint64_t BitsHi;
++  uint64_t BitsLo;
++  unsigned I;
++
++  if (Ctx == NULL || DigestOut == NULL) {
++    return;
++  }
++
++  BitsLo = Ctx->TotalBytesLo << 3;
++  BitsHi = (Ctx->TotalBytesHi << 3) | (Ctx->TotalBytesLo >> 61);
++
++  Ctx->Buffer[Ctx->BufUsed++] = 0x80U;
++  if (Ctx->BufUsed > 112U) {
++    SfiMemZero(Ctx->Buffer + Ctx->BufUsed, 128U - (size_t)Ctx->BufUsed);
++    Sha512Compress(Ctx->State, Ctx->Buffer);
++    Ctx->BufUsed = 0U;
++  }
++
++  SfiMemZero(Ctx->Buffer + Ctx->BufUsed, 112U - (size_t)Ctx->BufUsed);
++  StoreBe64(Ctx->Buffer + 112U, BitsHi);
++  StoreBe64(Ctx->Buffer + 120U, BitsLo);
++  Sha512Compress(Ctx->State, Ctx->Buffer);
++
++  for (I = 0U; I < 8U; I++) {
++    StoreBe64(DigestOut + (I * 8U), Ctx->State[I]);
++  }
++}
++
++/* -------------------------------------------------------------------------
++ * Ed25519 Verify-Only (RFC 8032 / GF(2^255 - 19))
++ * ------------------------------------------------------------------------- */
++
++typedef int64_t SFI_GF[16];
++
++static const SFI_GF gGf0 = { 0 };
++static const SFI_GF gGf1 = { 1 };
++static const SFI_GF gEdD = {
++  0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
++  0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203
++};
++static const SFI_GF gEdD2 = {
++  0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
++  0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406
++};
++static const SFI_GF gEdX = {
++  0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
++  0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169
++};
++static const SFI_GF gEdY = {
++  0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
++  0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666
++};
++static const SFI_GF gEdI = {
++  0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
++  0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83
++};
++
++static const uint8_t gEdL[32] = {
++  0xedU, 0xd3U, 0xf5U, 0x5cU, 0x1aU, 0x63U, 0x12U, 0x58U,
++  0xd6U, 0x9cU, 0xf7U, 0xa2U, 0xdeU, 0xf9U, 0xdeU, 0x14U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
++  0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x10U
++};
++
++static int
++Verify32ConstTime (
++  const uint8_t A[32],
++  const uint8_t B[32]
++  )
++{
++  uint32_t Diff;
++  unsigned I;
++
++  Diff = 0U;
++  for (I = 0U; I < 32U; I++) {
++    Diff |= (uint32_t)(A[I] ^ B[I]);
++  }
++  return (Diff == 0U) ? 0 : -1;
++}
++
++static void
++Set25519 (
++  SFI_GF       Out,
++  const SFI_GF In
++  )
++{
++  int I;
++
++  for (I = 0; I < 16; I++) {
++    Out[I] = In[I];
++  }
++}
++
++static void
++Car25519 (
++  SFI_GF O
++  )
++{
++  int     I;
++  int64_t C;
++
++  for (I = 0; I < 16; I++) {
++    O[I] += (int64_t)(1LL << 16);
++    C     = O[I] >> 16;
++    O[(I + 1) * (I < 15)] += C - 1 + 37 * (C - 1) * (I == 15);
++    O[I] -= C * (int64_t)(1LL << 16);
++  }
++}
++
++static void
++Sel25519 (
++  SFI_GF P,
++  SFI_GF Q,
++  int    Swap
++  )
++{
++  int64_t T;
++  int64_t C;
++  int     I;
++
++  C = ~(int64_t)(Swap - 1);
++  for (I = 0; I < 16; I++) {
++    T    = C & (P[I] ^ Q[I]);
++    P[I] ^= T;
++    Q[I] ^= T;
++  }
++}
++
++static void
++Pack25519 (
++  uint8_t      Out[32],
++  const SFI_GF In
++  )
++{
++  int    I;
++  int    J;
++  int    B;
++  SFI_GF M;
++  SFI_GF T;
++
++  for (I = 0; I < 16; I++) {
++    T[I] = In[I];
++  }
++  Car25519(T);
++  Car25519(T);
++  Car25519(T);
++  for (J = 0; J < 2; J++) {
++    M[0] = T[0] - 0xffed;
++    for (I = 1; I < 15; I++) {
++      M[I]     = T[I] - 0xffff - ((M[I - 1] >> 16) & 1);
++      M[I - 1] &= 0xffff;
++    }
++    M[15] = T[15] - 0x7fff - ((M[14] >> 16) & 1);
++    B     = (int)((M[15] >> 16) & 1);
++    M[14] &= 0xffff;
++    Sel25519(T, M, 1 - B);
++  }
++  for (I = 0; I < 16; I++) {
++    Out[2 * I]     = (uint8_t)(T[I] & 0xff);
++    Out[2 * I + 1] = (uint8_t)((T[I] >> 8) & 0xff);
++  }
++}
++
++static int
++Neq25519 (
++  const SFI_GF A,
++  const SFI_GF B
++  )
++{
++  uint8_t C[32];
++  uint8_t D[32];
++
++  Pack25519(C, A);
++  Pack25519(D, B);
++  return Verify32ConstTime(C, D);
++}
++
++static uint8_t
++Par25519 (
++  const SFI_GF A
++  )
++{
++  uint8_t D[32];
++
++  Pack25519(D, A);
++  return (uint8_t)(D[0] & 1U);
++}
++
++static void
++Unpack25519 (
++  SFI_GF        Out,
++  const uint8_t In[32]
++  )
++{
++  int I;
++
++  for (I = 0; I < 16; I++) {
++    Out[I] = (int64_t)In[2 * I] + ((int64_t)In[2 * I + 1] << 8);
++  }
++  Out[15] &= 0x7fff;
++}
++
++static void
++GfAdd (
++  SFI_GF       Out,
++  const SFI_GF A,
++  const SFI_GF B
++  )
++{
++  int I;
++
++  for (I = 0; I < 16; I++) {
++    Out[I] = A[I] + B[I];
++  }
++}
++
++static void
++GfSub (
++  SFI_GF       Out,
++  const SFI_GF A,
++  const SFI_GF B
++  )
++{
++  int I;
++
++  for (I = 0; I < 16; I++) {
++    Out[I] = A[I] - B[I];
++  }
++}
++
++static void
++GfMul (
++  SFI_GF       Out,
++  const SFI_GF A,
++  const SFI_GF B
++  )
++{
++  int64_t T[31];
++  int     I;
++  int     J;
++
++  for (I = 0; I < 31; I++) {
++    T[I] = 0;
++  }
++  for (I = 0; I < 16; I++) {
++    for (J = 0; J < 16; J++) {
++      T[I + J] += A[I] * B[J];
++    }
++  }
++  for (I = 0; I < 15; I++) {
++    T[I] += 38 * T[I + 16];
++  }
++  for (I = 0; I < 16; I++) {
++    Out[I] = T[I];
++  }
++  Car25519(Out);
++  Car25519(Out);
++}
++
++static void
++GfSq (
++  SFI_GF       Out,
++  const SFI_GF A
++  )
++{
++  GfMul(Out, A, A);
++}
++
++static void
++Inv25519 (
++  SFI_GF       Out,
++  const SFI_GF In
++  )
++{
++  SFI_GF C;
++  int    A;
++
++  Set25519(C, In);
++  for (A = 253; A >= 0; A--) {
++    GfSq(C, C);
++    if (A != 2 && A != 4) {
++      GfMul(C, C, In);
++    }
++  }
++  Set25519(Out, C);
++}
++
++static void
++Pow2523 (
++  SFI_GF       Out,
++  const SFI_GF In
++  )
++{
++  SFI_GF C;
++  int    A;
++
++  Set25519(C, In);
++  for (A = 250; A >= 0; A--) {
++    GfSq(C, C);
++    if (A != 1) {
++      GfMul(C, C, In);
++    }
++  }
++  Set25519(Out, C);
++}
++
++static SFI_NOINLINE void
++PointAdd (
++  SFI_GF P[4],
++  SFI_GF Q[4]
++  )
++{
++  SFI_GF A;
++  SFI_GF B;
++  SFI_GF C;
++  SFI_GF D;
++  SFI_GF T;
++
++  GfSub(A, P[1], P[0]);
++  GfSub(T, Q[1], Q[0]);
++  GfMul(A, A, T);
++  GfAdd(B, P[0], P[1]);
++  GfAdd(T, Q[0], Q[1]);
++  GfMul(B, B, T);
++  GfMul(C, P[3], Q[3]);
++  GfMul(C, C, gEdD2);
++  GfMul(D, P[2], Q[2]);
++  GfAdd(D, D, D);
++
++  /* E = B - A -> T, H = B + A -> B, F = D - C -> A, G = D + C -> D */
++  GfSub(T, B, A);
++  GfAdd(B, B, A);
++  GfSub(A, D, C);
++  GfAdd(D, D, C);
++
++  GfMul(P[0], T, A);
++  GfMul(P[1], B, D);
++  GfMul(P[2], D, A);
++  GfMul(P[3], T, B);
++}
++
++static void
++PointCswap (
++  SFI_GF P[4],
++  SFI_GF Q[4],
++  uint8_t Bit
++  )
++{
++  int I;
++
++  for (I = 0; I < 4; I++) {
++    Sel25519(P[I], Q[I], (int)Bit);
++  }
++}
++
++static SFI_NOINLINE void
++PackPoint (
++  uint8_t Out[32],
++  SFI_GF  P[4]
++  )
++{
++  SFI_GF Tx;
++  SFI_GF Ty;
++  SFI_GF Zi;
++
++  Inv25519(Zi, P[2]);
++  GfMul(Tx, P[0], Zi);
++  GfMul(Ty, P[1], Zi);
++  Pack25519(Out, Ty);
++  Out[31] ^= (uint8_t)(Par25519(Tx) << 7);
++}
++
++static SFI_NOINLINE void
++ScalarMult (
++  SFI_GF        P[4],
++  SFI_GF        Q[4],
++  const uint8_t S[32]
++  )
++{
++  int     I;
++  uint8_t Bit;
++
++  Set25519(P[0], gGf0);
++  Set25519(P[1], gGf1);
++  Set25519(P[2], gGf1);
++  Set25519(P[3], gGf0);
++  for (I = 255; I >= 0; --I) {
++    Bit = (uint8_t)((S[I / 8] >> (I & 7)) & 1U);
++    PointCswap(P, Q, Bit);
++    PointAdd(Q, P);
++    PointAdd(P, P);
++    PointCswap(P, Q, Bit);
++  }
++}
++
++static SFI_NOINLINE void
++ScalarMultBase (
++  SFI_GF        P[4],
++  const uint8_t S[32]
++  )
++{
++  SFI_GF Q[4];
++
++  Set25519(Q[0], gEdX);
++  Set25519(Q[1], gEdY);
++  Set25519(Q[2], gGf1);
++  GfMul(Q[3], gEdX, gEdY);
++  ScalarMult(P, Q, S);
++}
++
++static void
++ModL (
++  uint8_t Out[32],
++  int64_t X[64]
++  )
++{
++  int64_t Carry;
++  int     I;
++  int     J;
++
++  for (I = 63; I >= 32; --I) {
++    Carry = 0;
++    for (J = I - 32; J < I - 12; ++J) {
++      X[J]  += Carry - 16 * X[I] * (int64_t)gEdL[J - (I - 32)];
++      Carry  = (X[J] + 128) >> 8;
++      X[J]  -= Carry * 256;
++    }
++    X[J] += Carry;
++    X[I]  = 0;
++  }
++  Carry = 0;
++  for (J = 0; J < 32; J++) {
++    X[J]  += Carry - (X[31] >> 4) * (int64_t)gEdL[J];
++    Carry  = X[J] >> 8;
++    X[J]  &= 255;
++  }
++  for (J = 0; J < 32; J++) {
++    X[J] -= Carry * (int64_t)gEdL[J];
++  }
++  for (I = 0; I < 32; I++) {
++    X[I + 1] += X[I] >> 8;
++    Out[I]    = (uint8_t)(X[I] & 255);
++  }
++}
++
++static void
++ReduceModL (
++  uint8_t R[64]
++  )
++{
++  int64_t X[64];
++  int     I;
++
++  for (I = 0; I < 64; I++) {
++    X[I] = (int64_t)R[I];
++  }
++  SfiMemZero(R, 64U);
++  ModL(R, X);
++}
++
++static bool
++ScalarIsCanonical (
++  const uint8_t S[32]
++  )
++{
++  int I;
++
++  for (I = 31; I >= 0; I--) {
++    if (S[I] < gEdL[I]) {
++      return true;
++    }
++    if (S[I] > gEdL[I]) {
++      return false;
++    }
++  }
++  return false; /* S == L is non-canonical */
++}
++
++static SFI_NOINLINE int
++UnpackNeg (
++  SFI_GF        R[4],
++  const uint8_t P[32]
++  )
++{
++  SFI_GF T;
++  SFI_GF Chk;
++  SFI_GF Num;
++  SFI_GF Den;
++
++  Set25519(R[2], gGf1);
++  Unpack25519(R[1], P);
++  GfSq(Num, R[1]);
++  GfMul(Den, Num, gEdD);
++  GfSub(Num, Num, R[2]);
++  GfAdd(Den, R[2], Den);
++
++  /* Compute Den^7 * Num using only T and Chk */
++  GfSq(T, Den);         /* Den^2 */
++  GfSq(Chk, T);         /* Den^4 */
++  GfMul(T, Chk, T);     /* Den^6 */
++  GfMul(T, T, Num);     /* Den^6 * Num */
++  GfMul(T, T, Den);     /* Den^7 * Num */
++
++  Pow2523(T, T);
++  GfMul(T, T, Num);
++  GfMul(T, T, Den);
++  GfMul(T, T, Den);
++  GfMul(R[0], T, Den);
++
++  GfSq(Chk, R[0]);
++  GfMul(Chk, Chk, Den);
++  if (Neq25519(Chk, Num) != 0) {
++    GfMul(R[0], R[0], gEdI);
++  }
++
++  GfSq(Chk, R[0]);
++  GfMul(Chk, Chk, Den);
++  if (Neq25519(Chk, Num) != 0) {
++    return -1;
++  }
++
++  if (Par25519(R[0]) == (P[31] >> 7)) {
++    GfSub(R[0], gGf0, R[0]);
++  }
++
++  GfMul(R[3], R[0], R[1]);
++  return 0;
++}
++
++static SFI_NOINLINE void
++ComputeEd25519Challenge (
++  const uint8_t SigR[32],
++  const uint8_t PubKey[32],
++  const uint8_t *Part1,
++  size_t        Part1Len,
++  const uint8_t *Part2,
++  size_t        Part2Len,
++  uint8_t       H[64]
++  )
++{
++  OPENSFI_SHA512_CTX Sha;
++
++  OpenSfiSha512Init(&Sha);
++  OpenSfiSha512Update(&Sha, SigR, 32U);
++  OpenSfiSha512Update(&Sha, PubKey, 32U);
++  if (Part1Len > 0U) {
++    OpenSfiSha512Update(&Sha, Part1, Part1Len);
++  }
++  if (Part2Len > 0U) {
++    OpenSfiSha512Update(&Sha, Part2, Part2Len);
++  }
++  OpenSfiSha512Final(&Sha, H);
++  ReduceModL(H);
++}
++
++bool
++OpenSfiEd25519VerifySplit (
++  const uint8_t PubKey[OPENSFI_ED25519_PUBKEY_SIZE],
++  const uint8_t Signature[OPENSFI_ED25519_SIG_SIZE],
++  const uint8_t *Part1,
++  size_t        Part1Len,
++  const uint8_t *Part2,
++  size_t        Part2Len
++  )
++{
++  uint8_t H[64];
++  uint8_t CheckR[32];
++  SFI_GF  P[4];
++  SFI_GF  Q[4];
++
++  if (PubKey == NULL || Signature == NULL) {
++    return false;
++  }
++  if ((Part1 == NULL && Part1Len > 0U) || (Part2 == NULL && Part2Len > 0U)) {
++    return false;
++  }
++
++  /* RFC 8032 Section 5.1.7: reject non-canonical S >= L */
++  if (!ScalarIsCanonical(Signature + 32U)) {
++    return false;
++  }
++
++  if (UnpackNeg(Q, PubKey) != 0) {
++    return false;
++  }
++
++  ComputeEd25519Challenge(Signature, PubKey, Part1, Part1Len, Part2, Part2Len, H);
++
++  ScalarMult(P, Q, H);
++  ScalarMultBase(Q, Signature + 32U);
++  PointAdd(P, Q);
++  PackPoint(CheckR, P);
++
++  return (Verify32ConstTime(Signature, CheckR) == 0);
++}
++
++bool
++OpenSfiEd25519Verify (
++  const uint8_t PubKey[OPENSFI_ED25519_PUBKEY_SIZE],
++  const uint8_t Signature[OPENSFI_ED25519_SIG_SIZE],
++  const uint8_t *Message,
++  size_t        MessageLen
++  )
++{
++  return OpenSfiEd25519VerifySplit(PubKey, Signature, Message, MessageLen, NULL, 0U);
++}
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/SfiMem.h b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/SfiMem.h
+new file mode 100644
+index 0000000..122da8a
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/SfiMem.h
+@@ -0,0 +1,194 @@
++/** @file
++ *  Internal freestanding memory/string helpers (zero libc dependency).
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef OPENSFI_INTERNAL_MEM_H_
++#define OPENSFI_INTERNAL_MEM_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++static inline void
++SfiMemCopy (
++  void       *Dst,
++  const void *Src,
++  size_t     Len
++  )
++{
++  uint8_t       *D;
++  const uint8_t *S;
++  size_t        Idx;
++
++  D = (uint8_t *)Dst;
++  S = (const uint8_t *)Src;
++  for (Idx = 0; Idx < Len; Idx++) {
++    D[Idx] = S[Idx];
++  }
++}
++
++static inline void
++SfiMemSet (
++  void    *Dst,
++  uint8_t Val,
++  size_t  Len
++  )
++{
++  uint8_t *D;
++  size_t  Idx;
++
++  D = (uint8_t *)Dst;
++  for (Idx = 0; Idx < Len; Idx++) {
++    D[Idx] = Val;
++  }
++}
++
++static inline void
++SfiMemZero (
++  void   *Dst,
++  size_t Len
++  )
++{
++  SfiMemSet(Dst, 0U, Len);
++}
++
++static inline size_t
++SfiStrLen (
++  const char *Str
++  )
++{
++  size_t Len;
++
++  Len = 0;
++  if (Str == NULL) {
++    return 0;
++  }
++  while (Str[Len] != '\0') {
++    Len++;
++  }
++  return Len;
++}
++
++static inline int
++SfiStrCmp (
++  const char *A,
++  const char *B
++  )
++{
++  if (A == NULL || B == NULL) {
++    return (A == B) ? 0 : (A != NULL ? 1 : -1);
++  }
++  while (*A != '\0' && (*A == *B)) {
++    A++;
++    B++;
++  }
++  return (int)(unsigned char)(*A) - (int)(unsigned char)(*B);
++}
++
++static inline int
++SfiStrnCmp (
++  const char *A,
++  const char *B,
++  size_t     MaxLen
++  )
++{
++  if (MaxLen == 0) {
++    return 0;
++  }
++  if (A == NULL || B == NULL) {
++    return (A == B) ? 0 : (A != NULL ? 1 : -1);
++  }
++  while (MaxLen > 0 && *A != '\0' && (*A == *B)) {
++    MaxLen--;
++    if (MaxLen == 0) {
++      return 0;
++    }
++    A++;
++    B++;
++  }
++  return (int)(unsigned char)(*A) - (int)(unsigned char)(*B);
++}
++
++static inline const char *
++SfiStrStr (
++  const char *Haystack,
++  const char *Needle
++  )
++{
++  size_t I;
++  size_t J;
++
++  if (Haystack == NULL || Needle == NULL) {
++    return NULL;
++  }
++  if (Needle[0] == '\0') {
++    return Haystack;
++  }
++  for (I = 0; Haystack[I] != '\0'; I++) {
++    for (J = 0; Needle[J] != '\0'; J++) {
++      if (Haystack[I + J] == '\0' || Haystack[I + J] != Needle[J]) {
++        break;
++      }
++    }
++    if (Needle[J] == '\0') {
++      return &Haystack[I];
++    }
++  }
++  return NULL;
++}
++
++static inline void
++SfiStrnCopy (
++  char       *Dst,
++  const char *Src,
++  size_t     DstSize
++  )
++{
++  size_t Idx;
++
++  if (Dst == NULL || DstSize == 0) {
++    return;
++  }
++  if (Src == NULL) {
++    Dst[0] = '\0';
++    return;
++  }
++  for (Idx = 0; Idx + 1 < DstSize && Src[Idx] != '\0'; Idx++) {
++    Dst[Idx] = Src[Idx];
++  }
++  for (; Idx < DstSize; Idx++) {
++    Dst[Idx] = '\0';
++  }
++}
++
++static inline uint32_t
++SfiReadU32 (
++  const void *Ptr
++  )
++{
++  uint32_t Val;
++  SfiMemCopy(&Val, Ptr, sizeof(Val));
++  return Val;
++}
++
++static inline uint64_t
++SfiReadU64 (
++  const void *Ptr
++  )
++{
++  uint64_t Val;
++  SfiMemCopy(&Val, Ptr, sizeof(Val));
++  return Val;
++}
++
++static inline uint32_t
++SfiAlignUp32 (
++  uint32_t Val,
++  uint32_t Align
++  )
++{
++  return (Val + Align - 1U) & ~(Align - 1U);
++}
++
++#endif /* OPENSFI_INTERNAL_MEM_H_ */
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/TransferList.c b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/TransferList.c
+new file mode 100644
+index 0000000..cfe2669
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/TransferList.c
+@@ -0,0 +1,443 @@
++/** @file
++ *  Normative Firmware Handoff v2 Transfer List (0x4A0FB10B) Implementation.
++ *
++ *  Zero-dependency freestanding C implementation matching Arm Firmware Handoff
++ *  Protocol v2 and openSFI FAS v0.5 Section 8.6 byte-for-byte.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#include <opensfi/OpenSfiTransferList.h>
++#include "SfiMem.h"
++
++static uint8_t
++ComputeByteSum (
++  const uint8_t *Data,
++  uint32_t      Length
++  )
++{
++  uint8_t  Sum;
++  uint32_t Idx;
++
++  Sum = 0;
++  for (Idx = 0; Idx < Length; Idx++) {
++    Sum = (uint8_t)(Sum + Data[Idx]);
++  }
++  return Sum;
++}
++
++void
++XferListUpdateChecksum (
++  XFERLIST_HEADER *Header
++  )
++{
++  uint8_t Sum;
++
++  if (Header == NULL || Header->UsedSize < sizeof(XFERLIST_HEADER)) {
++    return;
++  }
++  Header->Checksum = 0;
++  if ((Header->Flags & XFERLIST_FL_HAS_CHECKSUM) == 0U) {
++    return;
++  }
++  Sum = ComputeByteSum((const uint8_t *)Header, Header->UsedSize);
++  Header->Checksum = (uint8_t)(0x100U - (uint32_t)Sum);
++}
++
++SFIStatus
++XferListInit (
++  XFERLIST_HEADER *Header,
++  uint32_t        TotalSize
++  )
++{
++  if (Header == NULL || TotalSize < sizeof(XFERLIST_HEADER)) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  SfiMemZero(Header, TotalSize);
++  Header->Signature  = XFERLIST_SIGNATURE;
++  Header->Version    = (uint8_t)XFERLIST_VERSION;
++  Header->HeaderSize = (uint8_t)sizeof(XFERLIST_HEADER);
++  Header->Alignment  = (uint8_t)XFERLIST_DEFAULT_ALIGNMENT_POW2;
++  Header->UsedSize   = (uint32_t)sizeof(XFERLIST_HEADER);
++  Header->TotalSize  = TotalSize;
++  Header->Flags      = XFERLIST_FL_HAS_CHECKSUM;
++  Header->Reserved   = 0U;
++
++  XferListUpdateChecksum(Header);
++  return SFI_SUCCESS;
++}
++
++SFIStatus
++XferListValidate (
++  const XFERLIST_HEADER *Header,
++  uint32_t              MaxBufferSize
++  )
++{
++  uint32_t                    Offset;
++  uint32_t                    Step;
++  const XFERLIST_ENTRY_HEADER *Entry;
++
++  if (Header == NULL || MaxBufferSize < sizeof(XFERLIST_HEADER)) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  if (Header->Signature != XFERLIST_SIGNATURE) {
++    return SFI_STATUS_INVALID_FORMAT;
++  }
++
++  if (Header->Version < 1U || Header->Version > XFERLIST_VERSION) {
++    return SFI_STATUS_INVALID_FORMAT;
++  }
++
++  if (Header->HeaderSize < sizeof(XFERLIST_HEADER)) {
++    return SFI_STATUS_INVALID_FORMAT;
++  }
++
++  if (Header->TotalSize > MaxBufferSize ||
++      Header->UsedSize < Header->HeaderSize ||
++      Header->UsedSize > Header->TotalSize) {
++    return SFI_STATUS_BUFFER_TOO_SMALL;
++  }
++
++  if ((Header->Flags & XFERLIST_FL_HAS_CHECKSUM) != 0U) {
++    if (ComputeByteSum((const uint8_t *)Header, Header->UsedSize) != 0U) {
++      return SFI_STATUS_CHECKSUM_MISMATCH;
++    }
++  }
++
++  Offset = Header->HeaderSize;
++  while (Offset < Header->UsedSize) {
++    if (Header->UsedSize - Offset < sizeof(XFERLIST_ENTRY_HEADER)) {
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    Entry = (const XFERLIST_ENTRY_HEADER *)((const uint8_t *)Header + Offset);
++    if (Entry->HeaderSize < sizeof(XFERLIST_ENTRY_HEADER)) {
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    if (Entry->HeaderSize > Header->UsedSize - Offset) {
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    if (Entry->DataSize > Header->UsedSize - Offset - Entry->HeaderSize) {
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    Step = SfiAlignUp32((uint32_t)Entry->HeaderSize + Entry->DataSize, 8U);
++    if (Step == 0U || Step > Header->UsedSize - Offset) {
++      /* Final entry may omit trailing padding beyond UsedSize */
++      if (Offset + (uint32_t)Entry->HeaderSize + Entry->DataSize == Header->UsedSize) {
++        break;
++      }
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    Offset += Step;
++  }
++
++  return SFI_SUCCESS;
++}
++
++SFIStatus
++XferListAppendSplit (
++  XFERLIST_HEADER *Header,
++  uint32_t        TagID,
++  const void      *Prefix,
++  uint32_t        PrefixSize,
++  const void      *Suffix,
++  uint32_t        SuffixSize
++  )
++{
++  uint32_t              TotalPayload;
++  uint32_t              EntrySize;
++  uint32_t              AlignedEntrySize;
++  uint32_t              AlignedOffset;
++  uint8_t               *Base;
++  XFERLIST_ENTRY_HEADER *Entry;
++
++  if (Header == NULL || Header->Signature != XFERLIST_SIGNATURE) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  if ((Prefix == NULL && PrefixSize > 0U) || (Suffix == NULL && SuffixSize > 0U)) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  if (TagID > 0x00FFFFFFU) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  if (PrefixSize > 0xFFFFFFFFU - SuffixSize) {
++    return SFI_STATUS_BUFFER_TOO_SMALL;
++  }
++  TotalPayload = PrefixSize + SuffixSize;
++
++  if (TotalPayload > 0xFFFFFFFFU - (uint32_t)sizeof(XFERLIST_ENTRY_HEADER) - 8U) {
++    return SFI_STATUS_BUFFER_TOO_SMALL;
++  }
++
++  AlignedOffset = SfiAlignUp32(Header->UsedSize, 8U);
++  EntrySize = (uint32_t)sizeof(XFERLIST_ENTRY_HEADER) + TotalPayload;
++  AlignedEntrySize = SfiAlignUp32(EntrySize, 8U);
++
++  if (AlignedOffset > Header->TotalSize ||
++      AlignedEntrySize > Header->TotalSize - AlignedOffset) {
++    return SFI_STATUS_TRANSFER_LIST_FULL;
++  }
++
++  Base = (uint8_t *)Header;
++  if (AlignedOffset > Header->UsedSize) {
++    SfiMemZero(Base + Header->UsedSize, AlignedOffset - Header->UsedSize);
++  }
++
++  Entry = (XFERLIST_ENTRY_HEADER *)(Base + AlignedOffset);
++  XferListEntrySetTagID(Entry, TagID);
++  Entry->HeaderSize = (uint8_t)sizeof(XFERLIST_ENTRY_HEADER);
++  Entry->DataSize   = TotalPayload;
++
++  if (PrefixSize > 0U) {
++    SfiMemCopy(Base + AlignedOffset + sizeof(XFERLIST_ENTRY_HEADER), Prefix, PrefixSize);
++  }
++  if (SuffixSize > 0U) {
++    SfiMemCopy(
++      Base + AlignedOffset + sizeof(XFERLIST_ENTRY_HEADER) + PrefixSize,
++      Suffix,
++      SuffixSize
++      );
++  }
++
++  if (AlignedEntrySize > EntrySize) {
++    SfiMemZero(Base + AlignedOffset + EntrySize, AlignedEntrySize - EntrySize);
++  }
++
++  Header->UsedSize = AlignedOffset + AlignedEntrySize;
++  XferListUpdateChecksum(Header);
++  return SFI_SUCCESS;
++}
++
++SFIStatus
++XferListAppend (
++  XFERLIST_HEADER *Header,
++  uint32_t        TagID,
++  const void      *Payload,
++  uint32_t        PayloadSize
++  )
++{
++  return XferListAppendSplit(Header, TagID, Payload, PayloadSize, NULL, 0U);
++}
++
++SFIStatus
++XferListReserveEntry (
++  XFERLIST_HEADER *Header,
++  uint32_t        TagID,
++  uint32_t        PayloadSize,
++  void            **PayloadOut
++  )
++{
++  uint32_t              EntrySize;
++  uint32_t              AlignedEntrySize;
++  uint32_t              AlignedOffset;
++  uint8_t               *Base;
++  XFERLIST_ENTRY_HEADER *Entry;
++
++  if (Header == NULL || Header->Signature != XFERLIST_SIGNATURE || PayloadOut == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  if (TagID > 0x00FFFFFFU) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  if (PayloadSize > 0xFFFFFFFFU - (uint32_t)sizeof(XFERLIST_ENTRY_HEADER) - 8U) {
++    return SFI_STATUS_BUFFER_TOO_SMALL;
++  }
++
++  AlignedOffset    = SfiAlignUp32(Header->UsedSize, 8U);
++  EntrySize        = (uint32_t)sizeof(XFERLIST_ENTRY_HEADER) + PayloadSize;
++  AlignedEntrySize = SfiAlignUp32(EntrySize, 8U);
++
++  if (AlignedOffset > Header->TotalSize ||
++      AlignedEntrySize > Header->TotalSize - AlignedOffset) {
++    return SFI_STATUS_TRANSFER_LIST_FULL;
++  }
++
++  Base = (uint8_t *)Header;
++  if (AlignedOffset > Header->UsedSize) {
++    SfiMemZero(Base + Header->UsedSize, AlignedOffset - Header->UsedSize);
++  }
++
++  Entry = (XFERLIST_ENTRY_HEADER *)(Base + AlignedOffset);
++  XferListEntrySetTagID(Entry, TagID);
++  Entry->HeaderSize = (uint8_t)sizeof(XFERLIST_ENTRY_HEADER);
++  Entry->DataSize   = PayloadSize;
++
++  SfiMemZero(
++    Base + AlignedOffset + sizeof(XFERLIST_ENTRY_HEADER),
++    AlignedEntrySize - (uint32_t)sizeof(XFERLIST_ENTRY_HEADER)
++    );
++
++  Header->UsedSize = AlignedOffset + AlignedEntrySize;
++  XferListUpdateChecksum(Header);
++  *PayloadOut = Base + AlignedOffset + sizeof(XFERLIST_ENTRY_HEADER);
++  return SFI_SUCCESS;
++}
++
++SFIStatus
++XferListAddResource (
++  XFERLIST_HEADER        *Header,
++  XFERLIST_RESOURCE_TYPE Type,
++  uint64_t               PhysicalStart,
++  uint64_t               ResourceLength,
++  uint32_t               Attributes
++  )
++{
++  XFERLIST_RESOURCE_DESCRIPTOR Desc;
++
++  Desc.Type           = (uint32_t)Type;
++  Desc.Attributes     = Attributes;
++  Desc.PhysicalStart  = PhysicalStart;
++  Desc.ResourceLength = ResourceLength;
++
++  return XferListAppend(
++    Header,
++    XFERLIST_TAG_RESOURCE_DESCRIPTOR,
++    &Desc,
++    (uint32_t)sizeof(Desc)
++    );
++}
++
++SFIStatus
++XferListAddBootMode (
++  XFERLIST_HEADER *Header,
++  uint32_t        BootMode
++  )
++{
++  XFERLIST_BOOT_MODE_DATA Data;
++
++  Data.BootMode = BootMode;
++  return XferListAppend(Header, XFERLIST_TAG_BOOT_MODE, &Data, (uint32_t)sizeof(Data));
++}
++
++SFIStatus
++XferListAddLog (
++  XFERLIST_HEADER *Header,
++  uint32_t        Instance,
++  const char      *Message
++  )
++{
++  XFERLIST_LOG_HEADER LogHdr;
++  uint32_t            MsgLen;
++
++  if (Message == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  LogHdr.Instance = Instance;
++  MsgLen = (uint32_t)SfiStrLen(Message) + 1U;
++  return XferListAppendSplit(
++    Header,
++    XFERLIST_TAG_LOG,
++    &LogHdr,
++    (uint32_t)sizeof(LogHdr),
++    Message,
++    MsgLen
++    );
++}
++
++SFIStatus
++XferListIterInit (
++  const XFERLIST_HEADER *Header,
++  XFERLIST_ITERATOR     *Iter
++  )
++{
++  if (Header == NULL || Iter == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++  if (Header->Signature != XFERLIST_SIGNATURE ||
++      Header->HeaderSize < sizeof(XFERLIST_HEADER) ||
++      Header->UsedSize < Header->HeaderSize) {
++    return SFI_STATUS_INVALID_FORMAT;
++  }
++  Iter->Header = Header;
++  Iter->Offset = Header->HeaderSize;
++  return SFI_SUCCESS;
++}
++
++bool
++XferListIterNext (
++  XFERLIST_ITERATOR *Iter,
++  uint32_t          *TagIDOut,
++  const void        **PayloadOut,
++  uint32_t          *PayloadSizeOut
++  )
++{
++  const XFERLIST_ENTRY_HEADER *Entry;
++  uint32_t                    Step;
++
++  if (Iter == NULL || Iter->Header == NULL) {
++    return false;
++  }
++
++  if (Iter->Offset >= Iter->Header->UsedSize ||
++      Iter->Header->UsedSize - Iter->Offset < sizeof(XFERLIST_ENTRY_HEADER)) {
++    return false;
++  }
++
++  Entry = (const XFERLIST_ENTRY_HEADER *)((const uint8_t *)Iter->Header + Iter->Offset);
++  if (Entry->HeaderSize < sizeof(XFERLIST_ENTRY_HEADER) ||
++      Entry->HeaderSize > Iter->Header->UsedSize - Iter->Offset ||
++      Entry->DataSize > Iter->Header->UsedSize - Iter->Offset - Entry->HeaderSize) {
++    return false;
++  }
++
++  if (TagIDOut != NULL) {
++    *TagIDOut = XferListEntryGetTagID(Entry);
++  }
++  if (PayloadOut != NULL) {
++    *PayloadOut = (const uint8_t *)Entry + Entry->HeaderSize;
++  }
++  if (PayloadSizeOut != NULL) {
++    *PayloadSizeOut = Entry->DataSize;
++  }
++
++  Step = SfiAlignUp32((uint32_t)Entry->HeaderSize + Entry->DataSize, 8U);
++  if (Step == 0U || Step > Iter->Header->UsedSize - Iter->Offset) {
++    Iter->Offset = Iter->Header->UsedSize;
++  } else {
++    Iter->Offset += Step;
++  }
++  return true;
++}
++
++SFIStatus
++XferListFindFirst (
++  const XFERLIST_HEADER *Header,
++  uint32_t              TagID,
++  const void            **PayloadOut,
++  uint32_t              *PayloadSizeOut
++  )
++{
++  XFERLIST_ITERATOR Iter;
++  SFIStatus         Status;
++  uint32_t          CurTag;
++  const void        *CurPayload;
++  uint32_t          CurSize;
++
++  if (PayloadOut == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  Status = XferListIterInit(Header, &Iter);
++  if (SFI_IS_ERROR(Status)) {
++    return Status;
++  }
++
++  while (XferListIterNext(&Iter, &CurTag, &CurPayload, &CurSize)) {
++    if (CurTag == TagID) {
++      *PayloadOut = CurPayload;
++      if (PayloadSizeOut != NULL) {
++        *PayloadSizeOut = CurSize;
++      }
++      return SFI_SUCCESS;
++    }
++  }
++
++  return SFI_STATUS_NOT_FOUND;
++}
+diff --git a/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/UpciWire.c b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/UpciWire.c
+new file mode 100644
+index 0000000..66f0c1e
+--- /dev/null
++++ b/product/neoverse-rd/rdv3/scp_ramfw/opensfi/src/UpciWire.c
+@@ -0,0 +1,461 @@
++/** @file
++ *  UPCI v0.2 Freestanding Binary Wire Format Validation & Iteration Engine.
++ *
++ *  SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#include <opensfi/OpenSfiUpciWire.h>
++#include <opensfi/OpenSfiCrypto.h>
++#include "SfiMem.h"
++
++uint32_t
++UpciWireCalculateCrc32 (
++  const uint8_t *Buffer,
++  size_t        Length
++  )
++{
++  uint32_t Crc;
++  size_t   Idx;
++  int      Bit;
++
++  if (Buffer == NULL) {
++    return 0U;
++  }
++
++  Crc = 0xFFFFFFFFU;
++  for (Idx = 0; Idx < Length; Idx++) {
++    Crc ^= (uint32_t)Buffer[Idx];
++    for (Bit = 0; Bit < 8; Bit++) {
++      if ((Crc & 1U) != 0U) {
++        Crc = (Crc >> 1) ^ 0xEDB88320U;
++      } else {
++        Crc >>= 1;
++      }
++    }
++  }
++  return ~Crc;
++}
++
++SFIStatus
++UpciWireValidate (
++  const void *Blob,
++  size_t     BlobSize
++  )
++{
++  UPCI_WIRE_HEADER     Hdr;
++  UPCI_WIRE_TAG_HEADER TagHdr;
++  const uint8_t        *Bytes;
++  uint32_t             CalcCrc;
++  size_t               Offset;
++  uint16_t             Idx;
++
++  if (Blob == NULL || BlobSize < sizeof(UPCI_WIRE_HEADER)) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  Bytes = (const uint8_t *)Blob;
++  SfiMemCopy(&Hdr, Bytes, sizeof(Hdr));
++
++  if (Hdr.Magic != UPCI_WIRE_MAGIC) {
++    return SFI_STATUS_INVALID_FORMAT;
++  }
++
++  if (Hdr.Version != UPCI_WIRE_VERSION_2) {
++    return SFI_STATUS_INVALID_FORMAT;
++  }
++
++  if (Hdr.TotalLength < sizeof(UPCI_WIRE_HEADER) ||
++      (size_t)Hdr.TotalLength > BlobSize) {
++    return SFI_STATUS_BUFFER_TOO_SMALL;
++  }
++
++  CalcCrc = UpciWireCalculateCrc32(
++    Bytes + sizeof(UPCI_WIRE_HEADER),
++    (size_t)Hdr.TotalLength - sizeof(UPCI_WIRE_HEADER)
++    );
++  if (CalcCrc != Hdr.Crc32) {
++    return SFI_STATUS_CHECKSUM_MISMATCH;
++  }
++
++  Offset = sizeof(UPCI_WIRE_HEADER);
++  for (Idx = 0; Idx < Hdr.TagCount; Idx++) {
++    if ((size_t)Hdr.TotalLength - Offset < sizeof(UPCI_WIRE_TAG_HEADER)) {
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    SfiMemCopy(&TagHdr, Bytes + Offset, sizeof(TagHdr));
++    Offset += sizeof(UPCI_WIRE_TAG_HEADER);
++    if ((size_t)TagHdr.Length > (size_t)Hdr.TotalLength - Offset) {
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    Offset += (size_t)TagHdr.Length;
++  }
++
++  if (Offset != (size_t)Hdr.TotalLength) {
++    return SFI_STATUS_INVALID_FORMAT;
++  }
++
++  return SFI_SUCCESS;
++}
++
++SFIStatus
++UpciWireUnwrapAndValidate (
++  const void               *Input,
++  size_t                   InputSize,
++  const UPCI_VERIFY_POLICY *VerifyPolicy,
++  const uint8_t            **WireBlobOut,
++  size_t                   *WireBlobSizeOut,
++  bool                     *AuthenticatedOut,
++  uint32_t                 *RollbackVersionOut
++  )
++{
++  const uint8_t      *Bytes;
++  uint32_t           Magic;
++  SFIStatus          Status;
++  UPCI_SIGNED_HEADER SigHdr;
++  const uint8_t      *InnerBlob;
++  size_t             InnerSize;
++  uint32_t           EffectiveMin;
++  bool               NvActive;
++
++  if (Input == NULL || InputSize < sizeof(uint32_t) ||
++      WireBlobOut == NULL || WireBlobSizeOut == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  *WireBlobOut     = NULL;
++  *WireBlobSizeOut = 0U;
++  if (AuthenticatedOut != NULL) {
++    *AuthenticatedOut = false;
++  }
++  if (RollbackVersionOut != NULL) {
++    *RollbackVersionOut = 0U;
++  }
++  if (VerifyPolicy != NULL && VerifyPolicy->RejectReasonOut != NULL) {
++    *VerifyPolicy->RejectReasonOut = UPCI_REJECT_NONE;
++  }
++  if (VerifyPolicy != NULL && VerifyPolicy->VerifiedKeyIDOut != NULL) {
++    *VerifyPolicy->VerifiedKeyIDOut = 0U;
++  }
++
++  EffectiveMin = (VerifyPolicy != NULL) ? VerifyPolicy->MinRollbackVersion : 0U;
++  NvActive     = false;
++  if (VerifyPolicy != NULL &&
++      VerifyPolicy->RollbackStore != NULL &&
++      VerifyPolicy->RollbackStore->ReadFloor != NULL) {
++    uint32_t  StoredFloor;
++    SFIStatus RbStatus;
++
++    StoredFloor = 0U;
++    RbStatus    = VerifyPolicy->RollbackStore->ReadFloor(
++      VerifyPolicy->RollbackStore->Context,
++      &StoredFloor
++      );
++    if (RbStatus == SFI_SUCCESS) {
++      NvActive = true;
++      if (StoredFloor > EffectiveMin) {
++        EffectiveMin = StoredFloor;
++      }
++    } else if (RbStatus != SFI_STATUS_NOT_FOUND) {
++      if (VerifyPolicy->RejectReasonOut != NULL) {
++        *VerifyPolicy->RejectReasonOut = UPCI_REJECT_ROLLBACK;
++      }
++      if (VerifyPolicy->EffectiveFloorOut != NULL) {
++        *VerifyPolicy->EffectiveFloorOut = EffectiveMin;
++      }
++      if (VerifyPolicy->NvStoreActiveOut != NULL) {
++        *VerifyPolicy->NvStoreActiveOut = false;
++      }
++      return SFI_STATUS_SECURITY_VIOLATION;
++    }
++  }
++  if (VerifyPolicy != NULL && VerifyPolicy->EffectiveFloorOut != NULL) {
++    *VerifyPolicy->EffectiveFloorOut = EffectiveMin;
++  }
++  if (VerifyPolicy != NULL && VerifyPolicy->NvStoreActiveOut != NULL) {
++    *VerifyPolicy->NvStoreActiveOut = NvActive;
++  }
++
++  Bytes = (const uint8_t *)Input;
++  SfiMemCopy(&Magic, Bytes, sizeof(Magic));
++
++  if (Magic == UPCI_SIGNED_MAGIC) {
++    if (InputSize < sizeof(UPCI_SIGNED_HEADER)) {
++      if (VerifyPolicy != NULL && VerifyPolicy->RejectReasonOut != NULL) {
++        *VerifyPolicy->RejectReasonOut = UPCI_REJECT_MALFORMED;
++      }
++      return SFI_STATUS_BUFFER_TOO_SMALL;
++    }
++    SfiMemCopy(&SigHdr, Bytes, sizeof(SigHdr));
++    if (SigHdr.EnvelopeVersion != UPCI_SIGNED_VERSION_1) {
++      if (VerifyPolicy != NULL && VerifyPolicy->RejectReasonOut != NULL) {
++        *VerifyPolicy->RejectReasonOut = UPCI_REJECT_MALFORMED;
++      }
++      return SFI_STATUS_INVALID_FORMAT;
++    }
++    if (SigHdr.PayloadLength < sizeof(UPCI_WIRE_HEADER) ||
++        (size_t)SigHdr.PayloadLength > InputSize - sizeof(UPCI_SIGNED_HEADER)) {
++      if (VerifyPolicy != NULL && VerifyPolicy->RejectReasonOut != NULL) {
++        *VerifyPolicy->RejectReasonOut = UPCI_REJECT_MALFORMED;
++      }
++      return SFI_STATUS_BUFFER_TOO_SMALL;
++    }
++
++    if (RollbackVersionOut != NULL) {
++      *RollbackVersionOut = SigHdr.RollbackVersion;
++    }
++
++    if (VerifyPolicy != NULL && SigHdr.RollbackVersion < EffectiveMin) {
++      if (VerifyPolicy->RejectReasonOut != NULL) {
++        *VerifyPolicy->RejectReasonOut = UPCI_REJECT_ROLLBACK;
++      }
++      return SFI_STATUS_SECURITY_VIOLATION;
++    }
++
++    InnerBlob = Bytes + sizeof(UPCI_SIGNED_HEADER);
++    InnerSize = (size_t)SigHdr.PayloadLength;
++
++    if (VerifyPolicy != NULL && VerifyPolicy->CustomVerifier != NULL) {
++      Status = VerifyPolicy->CustomVerifier(
++        SigHdr.Algorithm,
++        SigHdr.KeyID,
++        Bytes,
++        UPCI_SIGNED_HEADER_SIGNED_BYTES,
++        InnerBlob,
++        InnerSize,
++        SigHdr.Signature,
++        sizeof(SigHdr.Signature)
++        );
++      if (SFI_IS_ERROR(Status)) {
++        if (VerifyPolicy->RejectReasonOut != NULL) {
++          *VerifyPolicy->RejectReasonOut = UPCI_REJECT_BAD_SIGNATURE;
++        }
++        return SFI_STATUS_SECURITY_VIOLATION;
++      }
++    } else if (VerifyPolicy != NULL &&
++               VerifyPolicy->RotPreVerified &&
++               SigHdr.Algorithm == UPCI_SIGN_ALG_ROT_PREVERIFIED) {
++      /* Hardware RoT attested staging memory before AP release. */
++    } else if (SigHdr.Algorithm == UPCI_SIGN_ALG_ED25519 && VerifyPolicy != NULL) {
++      const uint8_t *VerifyKey;
++
++      VerifyKey = NULL;
++      if (VerifyPolicy->Keyring != NULL && VerifyPolicy->KeyringCount > 0U) {
++        size_t KIdx;
++        bool   Found;
++
++        Found = false;
++        for (KIdx = 0U; KIdx < VerifyPolicy->KeyringCount; KIdx++) {
++          if (VerifyPolicy->Keyring[KIdx].KeyID == SigHdr.KeyID) {
++            Found = true;
++            if ((VerifyPolicy->Keyring[KIdx].Flags & UPCI_KEY_FLAG_REVOKED) != 0U) {
++              if (VerifyPolicy->RejectReasonOut != NULL) {
++                *VerifyPolicy->RejectReasonOut = UPCI_REJECT_REVOKED_KEY;
++              }
++              return SFI_STATUS_SECURITY_VIOLATION;
++            }
++            VerifyKey = VerifyPolicy->Keyring[KIdx].Ed25519PubKey;
++            break;
++          }
++        }
++        if (!Found) {
++          if (VerifyPolicy->RejectReasonOut != NULL) {
++            *VerifyPolicy->RejectReasonOut = UPCI_REJECT_UNKNOWN_KEY;
++          }
++          return SFI_STATUS_SECURITY_VIOLATION;
++        }
++      } else {
++        VerifyKey = VerifyPolicy->Ed25519PubKey;
++      }
++
++      if (VerifyKey == NULL) {
++        if (VerifyPolicy->RejectReasonOut != NULL) {
++          *VerifyPolicy->RejectReasonOut = UPCI_REJECT_UNKNOWN_KEY;
++        }
++        return SFI_STATUS_SECURITY_VIOLATION;
++      }
++
++      if (!OpenSfiEd25519VerifySplit(
++            VerifyKey,
++            SigHdr.Signature,
++            Bytes,
++            UPCI_SIGNED_HEADER_SIGNED_BYTES,
++            InnerBlob,
++            InnerSize
++            )) {
++        if (VerifyPolicy->RejectReasonOut != NULL) {
++          *VerifyPolicy->RejectReasonOut = UPCI_REJECT_BAD_SIGNATURE;
++        }
++        return SFI_STATUS_SECURITY_VIOLATION;
++      }
++    } else {
++      if (VerifyPolicy != NULL && VerifyPolicy->RejectReasonOut != NULL) {
++        *VerifyPolicy->RejectReasonOut = UPCI_REJECT_BAD_SIGNATURE;
++      }
++      return SFI_STATUS_SECURITY_VIOLATION;
++    }
++
++    Status = UpciWireValidate(InnerBlob, InnerSize);
++    if (SFI_IS_ERROR(Status)) {
++      if (VerifyPolicy != NULL && VerifyPolicy->RejectReasonOut != NULL) {
++        *VerifyPolicy->RejectReasonOut = UPCI_REJECT_MALFORMED;
++      }
++      return Status;
++    }
++
++    if (NvActive &&
++        SigHdr.RollbackVersion > EffectiveMin &&
++        VerifyPolicy->RollbackStore != NULL &&
++        VerifyPolicy->RollbackStore->CommitFloor != NULL) {
++      Status = VerifyPolicy->RollbackStore->CommitFloor(
++        VerifyPolicy->RollbackStore->Context,
++        SigHdr.RollbackVersion
++        );
++      if (SFI_IS_ERROR(Status)) {
++        if (VerifyPolicy->RejectReasonOut != NULL) {
++          *VerifyPolicy->RejectReasonOut = UPCI_REJECT_ROLLBACK;
++        }
++        return Status;
++      }
++      EffectiveMin = SigHdr.RollbackVersion;
++      if (VerifyPolicy->EffectiveFloorOut != NULL) {
++        *VerifyPolicy->EffectiveFloorOut = EffectiveMin;
++      }
++    }
++
++    *WireBlobOut     = InnerBlob;
++    *WireBlobSizeOut = InnerSize;
++    if (AuthenticatedOut != NULL) {
++      *AuthenticatedOut = true;
++    }
++    if (RollbackVersionOut != NULL) {
++      *RollbackVersionOut = SigHdr.RollbackVersion;
++    }
++    if (VerifyPolicy != NULL && VerifyPolicy->VerifiedKeyIDOut != NULL) {
++      *VerifyPolicy->VerifiedKeyIDOut = SigHdr.KeyID;
++    }
++    return SFI_SUCCESS;
++  }
++
++  if (VerifyPolicy != NULL && (VerifyPolicy->RequireSignature || NvActive)) {
++    if (VerifyPolicy->RejectReasonOut != NULL) {
++      *VerifyPolicy->RejectReasonOut = UPCI_REJECT_UNSIGNED;
++    }
++    return SFI_STATUS_SECURITY_VIOLATION;
++  }
++
++  Status = UpciWireValidate(Input, InputSize);
++  if (SFI_IS_ERROR(Status)) {
++    if (VerifyPolicy != NULL && VerifyPolicy->RejectReasonOut != NULL) {
++      *VerifyPolicy->RejectReasonOut = UPCI_REJECT_MALFORMED;
++    }
++    return Status;
++  }
++
++  *WireBlobOut     = Bytes;
++  *WireBlobSizeOut = InputSize;
++  return SFI_SUCCESS;
++}
++
++SFIStatus
++UpciWireIterInit (
++  const void         *Blob,
++  size_t             BlobSize,
++  UPCI_WIRE_ITERATOR *Iter
++  )
++{
++  SFIStatus        Status;
++  UPCI_WIRE_HEADER Hdr;
++
++  if (Iter == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  Status = UpciWireValidate(Blob, BlobSize);
++  if (SFI_IS_ERROR(Status)) {
++    return Status;
++  }
++
++  SfiMemCopy(&Hdr, Blob, sizeof(Hdr));
++  Iter->Blob     = (const uint8_t *)Blob;
++  Iter->BlobSize = (size_t)Hdr.TotalLength;
++  Iter->Offset   = sizeof(UPCI_WIRE_HEADER);
++  Iter->Index    = 0U;
++  Iter->TagCount = Hdr.TagCount;
++  return SFI_SUCCESS;
++}
++
++bool
++UpciWireIterNext (
++  UPCI_WIRE_ITERATOR *Iter,
++  uint16_t           *TagIDOut,
++  const void         **PayloadOut,
++  uint32_t           *PayloadSizeOut
++  )
++{
++  UPCI_WIRE_TAG_HEADER TagHdr;
++
++  if (Iter == NULL || Iter->Blob == NULL || Iter->Index >= Iter->TagCount) {
++    return false;
++  }
++
++  if (Iter->BlobSize - Iter->Offset < sizeof(UPCI_WIRE_TAG_HEADER)) {
++    return false;
++  }
++
++  SfiMemCopy(&TagHdr, Iter->Blob + Iter->Offset, sizeof(TagHdr));
++  Iter->Offset += sizeof(UPCI_WIRE_TAG_HEADER);
++  if ((size_t)TagHdr.Length > Iter->BlobSize - Iter->Offset) {
++    return false;
++  }
++
++  if (TagIDOut != NULL) {
++    *TagIDOut = TagHdr.TagID;
++  }
++  if (PayloadOut != NULL) {
++    *PayloadOut = Iter->Blob + Iter->Offset;
++  }
++  if (PayloadSizeOut != NULL) {
++    *PayloadSizeOut = TagHdr.Length;
++  }
++
++  Iter->Offset += (size_t)TagHdr.Length;
++  Iter->Index++;
++  return true;
++}
++
++SFIStatus
++UpciWireFindFirst (
++  const void *Blob,
++  size_t     BlobSize,
++  uint16_t   TagID,
++  const void **PayloadOut,
++  uint32_t   *PayloadSizeOut
++  )
++{
++  UPCI_WIRE_ITERATOR Iter;
++  SFIStatus          Status;
++  uint16_t           CurTag;
++  const void         *CurPayload;
++  uint32_t           CurSize;
++
++  if (PayloadOut == NULL) {
++    return SFI_STATUS_INVALID_PARAMETER;
++  }
++
++  Status = UpciWireIterInit(Blob, BlobSize, &Iter);
++  if (SFI_IS_ERROR(Status)) {
++    return Status;
++  }
++
++  while (UpciWireIterNext(&Iter, &CurTag, &CurPayload, &CurSize)) {
++    if (CurTag == TagID) {
++      *PayloadOut = CurPayload;
++      if (PayloadSizeOut != NULL) {
++        *PayloadSizeOut = CurSize;
++      }
++      return SFI_SUCCESS;
++    }
++  }
++
++  return SFI_STATUS_NOT_FOUND;
++}
